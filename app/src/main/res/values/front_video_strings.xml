@@ -9,8 +9,8 @@
     <string name="profile_client">A · Cliente ISP 4</string>
     <string name="profile_mode">B · Modo ISP 1</string>
     <string name="profile_both">A + B · Cliente 4 e modo 1</string>
-    <string name="front_video_instructions">Compare o Cliente 4 após configurar a sessão com A tardio + AE fixo e A tardio + mínimo Samsung. Os perfis A não tardios também foram corrigidos. Force a parada da Câmera Samsung a cada troca de perfil. Os perfis experimentais exigem LSPosed e funcionam no modo Vídeo frontal SDR do S25 Ultra DZIF. O perfil original é o padrão.</string>
-    <string name="front_video_preferences_unavailable">As preferências compartilhadas do LSPosed estão indisponíveis. Confira o escopo e reabra o módulo.</string>
+    <string name="front_video_instructions">Compare o Cliente 4 após configurar a sessão com A tardio + AE fixo e A tardio + mínimo Samsung. Os perfis A não tardios também foram corrigidos. Force a parada da Câmera Samsung a cada troca de perfil. Os perfis experimentais exigem LSPosed e funcionam no modo Vídeo frontal SDR do S25 Ultra DZIF. O perfil original é o padrão. A interface salva localmente; a ativação do LSPosed é confirmada pelo log da câmera, não pelo estado dos botões.</string>
+    <string name="front_video_preferences_unavailable">Não foi possível abrir as preferências locais. Consulte os logs SCEAudit.</string>
     <string name="front_video_restart">Force a parada da Câmera Samsung para aplicar.</string>
     <string name="front_video_save_failed">Não foi possível salvar a opção.</string>
 </resources>
