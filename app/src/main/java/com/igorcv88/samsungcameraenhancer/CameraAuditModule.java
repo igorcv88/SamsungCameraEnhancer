@@ -45,6 +45,9 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
                 || lp.processName.startsWith(lp.packageName + ":"))) return;
         if (!INITIALIZED.add(lp.processName)) return;
         new Probe(lp.packageName, lp.processName, lp.classLoader).install();
+        if (FrontVideoPolicy.PACKAGE.equals(lp.packageName) && lp.packageName.equals(lp.processName)) {
+            FrontVideoExperiment.installAfterAttach(lp.classLoader);
+        }
     }
 
     private static final class Probe {
@@ -106,7 +109,7 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
         }
 
         void install() {
-            line("START build=0.1.0-audit sdk=" + Build.VERSION.SDK_INT);
+            line("START build=" + BuildConfig.VERSION_NAME + " policy=" + FrontVideoPolicy.VERSION + " sdk=" + Build.VERSION.SDK_INT);
             hooks(CameraManager.class, "openCamera", before("open", p -> {
                 if (p.args.length > 0 && p.args[0] instanceof String id && id.matches("[0-9]{1,4}")) {
                     event("camera_open_requested", "id=" + id);

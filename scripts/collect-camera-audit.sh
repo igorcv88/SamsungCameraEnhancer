@@ -4,7 +4,7 @@ umask 077
 command -v zip >/dev/null || { echo "Install zip in Termux: pkg install zip"; exit 1; }
 OUT="$HOME/SCEAudit_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$OUT"
-echo "Enable the module for the three apps in LSPosed before starting."
+echo "Enable the module in LSPosed for the apps used in this test."
 echo "Use the front camera and the same lighting, no effects. Finish any active recording first."
 test_camera() {
     local label="$1" pkg="$2" instructions="$3" start
@@ -20,10 +20,34 @@ test_camera() {
     printf '%s END %s\n' "$(date -Iseconds)" "$label" >> "$OUT/timeline.txt"
     grep -q "pkg=$pkg " "$OUT/$label.txt" || echo "WARNING: No module logs for $pkg; check LSPosed scope."
 }
-test_camera SAMSUNG_FHD30 com.sec.android.app.camera "Samsung: FHD30 SDR"
-test_camera SNAPCHAT_HD com.snapchat.android "Snapchat: HD, no lens/filter"
-test_camera WHATSAPP com.whatsapp "WhatsApp: front video"
-test_camera SAMSUNG_UHD60 com.sec.android.app.camera "Samsung: UHD60 SDR"
+case "${1:-audit}" in
+    front-video)
+        variant="${2:-client_fixed}"
+        case "$variant" in
+            client_fixed) profile="A · AE fixo em 60 FPS" ;;
+            client_repeat) profile="A · Cliente 4 após configurar a sessão" ;;
+            client_sync) profile="A · AE e mínimo Samsung em 60 FPS" ;;
+            client_repeat_fixed) profile="A tardio · AE fixo em 60 FPS" ;;
+            client_repeat_sync) profile="A tardio · AE e mínimo Samsung em 60 FPS" ;;
+            client) profile="A · Cliente ISP 4" ;;
+            mode) profile="B · Modo ISP 1" ;;
+            both) profile="A + B · Cliente 4 e modo 1" ;;
+            *) echo "Choose client_fixed, client_repeat, client_sync, client_repeat_fixed, client_repeat_sync, client, mode or both." >&2; exit 2 ;;
+        esac
+        test_camera UHD60_STOCK com.sec.android.app.camera "Select Original Samsung in SamsungCameraEnhancer. Record front UHD60 SDR HEVC."
+        test_camera "UHD60_${variant}" com.sec.android.app.camera "Select $profile in SamsungCameraEnhancer. Repeat front UHD60 SDR HEVC."
+        ;;
+    audit)
+        test_camera SAMSUNG_FHD30 com.sec.android.app.camera "Samsung: FHD30 SDR"
+        test_camera SNAPCHAT_HD com.snapchat.android "Snapchat: HD, no lens/filter"
+        test_camera WHATSAPP com.whatsapp "WhatsApp: front video"
+        test_camera SAMSUNG_UHD60 com.sec.android.app.camera "Samsung: UHD60 SDR"
+        ;;
+    *)
+        echo "Usage: $0 [audit|front-video [client_fixed|client_repeat|client_sync|client_repeat_fixed|client_repeat_sync|client|mode|both]]" >&2
+        exit 2
+        ;;
+esac
 DEST="/sdcard/Download/$(basename "$OUT").zip"
 (cd "$OUT" && zip -q -r "$HOME/$(basename "$DEST")" .)
 su -c "cp '$HOME/$(basename "$DEST")' '$DEST'"

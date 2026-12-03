@@ -1,0 +1,485 @@
+package com.igorcv88.samsungcameraenhancer;
+
+import android.app.Application;
+import android.content.Context;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.DynamicRangeProfiles;
+import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.SessionConfiguration;
+import android.os.Build;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.util.Log;
+import android.util.Pair;
+import android.util.Range;
+
+import java.io.InputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.ZipFile;
+import java.util.concurrent.atomic.AtomicLong;
+
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XSharedPreferences;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+
+final class FrontVideoExperiment {
+    private static final String CORE = "com.samsung.android.camera.core2.";
+    private static final String TAG = "SCEAudit";
+    private static final String PREVIOUS = "sce_prior_configuration";
+    private static final String GENERATION = "sce_isp_generation";
+    private static final Range<Integer> FIXED_60 = new Range<>(FrontVideoPolicy.TARGET_FPS, FrontVideoPolicy.TARGET_FPS);
+    private static final String ATTEMPT = "sce_isp_attempt";
+
+    static void installAfterAttach(ClassLoader loader) {
+        try {
+            Method attach = method(Application.class, "attach", void.class, Context.class);
+            XposedBridge.hookMethod(attach, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.hasThrowable() || !(p.args[0] instanceof Context context)
+                            || !FrontVideoPolicy.PACKAGE.equals(context.getPackageName())) return;
+                    try {
+                        var preferences = new XSharedPreferences(FrontVideoPolicy.MODULE, FrontVideoPolicy.PREFS);
+                        var profile = FrontVideoPolicy.Profile.fromSetting(
+                                preferences.getString(FrontVideoPolicy.PROFILE, null));
+                        if (profile == FrontVideoPolicy.Profile.STOCK) {
+                            log("stock_or_preference_unavailable");
+                            return;
+                        }
+                        long version = context.getPackageManager()
+                                .getPackageInfo(FrontVideoPolicy.PACKAGE, 0).getLongVersionCode();
+                        if (!FrontVideoPolicy.supported(Build.MODEL, Build.VERSION.SDK_INT,
+                                Build.DISPLAY, Build.VERSION.INCREMENTAL, version, dexHash(context.getApplicationInfo().sourceDir))) {
+                            log("unsupported_build");
+                            return;
+                        }
+                        new FrontVideoExperiment(loader, profile, context.getSystemService(CameraManager.class)).install();
+                        log("armed profile=" + profile.setting);
+                    } catch (Exception | LinkageError e) {
+                        log("unavailable error=" + e.getClass().getSimpleName());
+                    }
+                }
+            });
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            log("attach_unavailable error=" + e.getClass().getSimpleName());
+        }
+    }
+
+    private final FrontVideoPolicy.Profile profile;
+    private final CameraManager cameraManager;
+    private final ThreadLocal<Configuration> configuring = new ThreadLocal<>();
+    private final AtomicLong generations = new AtomicLong();
+    private final AuditPolicy.Sampler logs = new AuditPolicy.Sampler(0, 48);
+    private final AuditPolicy.Sampler errors = new AuditPolicy.Sampler(0, 12);
+    private final Method configure, applyParameters, createSession, configured, repeatingBurst;
+    private final Method capability, facing, setMetadata;
+    private final Field frameworkDevice, previewBuilders, outputs, parameterString, logicalMetadata;
+    private final Constructor<?> copyRequest, cameraParameters;
+    private final CaptureRequest.Key<Integer> client, mode, recordMin, recordMax;
+    private final Class<?> coreSessionCallback, previewCallback, recordCallback;
+
+    private static final class Configuration {
+        final Object core;
+        final CameraDevice device;
+        final long generation;
+        final boolean eligible;
+        boolean prepared;
+        Object stockParameters;
+        Object experimentalParameters;
+
+        Configuration(Object core, CameraDevice device, long generation, boolean eligible) {
+            this.core = core;
+            this.device = device;
+            this.generation = generation;
+            this.eligible = eligible;
+        }
+    }
+
+    private FrontVideoExperiment(ClassLoader loader, FrontVideoPolicy.Profile profile, CameraManager cameraManager)
+            throws ReflectiveOperationException {
+        this.profile = profile;
+        this.cameraManager = cameraManager;
+        Class<?> device = Class.forName(CORE + "device.CamDeviceImpl", false, loader);
+        Class<?> base = Class.forName(CORE + "CamDevice", false, loader);
+        Class<?> caps = Class.forName(CORE + "CamCapability", false, loader);
+        Class<?> keys = Class.forName(CORE + "local.vendorkey.SemCaptureRequest", false, loader);
+        Class<?> config = Class.forName(CORE + "container.SessionConfig", false, loader);
+        Class<?> params = Class.forName(CORE + "local.parameter.SemCameraParameter", false, loader);
+        Class<?> sessionMode = Class.forName(CORE + "CamDevice$SessionMode", false, loader);
+        coreSessionCallback = Class.forName(device.getName() + "$CaptureSessionStateCallback", false, loader);
+        previewCallback = Class.forName(CORE + "device.CamDevicePrevCaptureCallback", false, loader);
+        recordCallback = Class.forName(CORE + "device.CamDeviceRecCaptureCallback", false, loader);
+        Class<?> impl = Class.forName("android.hardware.camera2.impl.CameraDeviceImpl");
+        Class<?> sessionImpl = Class.forName("android.hardware.camera2.impl.CameraCaptureSessionImpl");
+        Class<?> metadata = Class.forName("android.hardware.camera2.impl.CameraMetadataNative");
+
+        configure = method(device, "X", void.class, config, sessionMode);
+        applyParameters = method(device, "u0", void.class, params);
+        createSession = method(impl, "createCaptureSession", void.class, SessionConfiguration.class);
+        configured = method(coreSessionCallback, "onConfigured", void.class, CameraCaptureSession.class);
+        repeatingBurst = method(sessionImpl, "setRepeatingBurst", int.class, List.class,
+                CameraCaptureSession.CaptureCallback.class, Handler.class);
+        capability = method(device, "j", caps);
+        facing = method(caps, "d", Integer.class);
+        setMetadata = method(metadata, "set", void.class, CaptureRequest.Key.class, Object.class);
+        frameworkDevice = field(device, "I", CameraDevice.class);
+        previewBuilders = field(device, "F", Map.class);
+        outputs = field(base, "c", ArrayList.class);
+        parameterString = field(params, "a", String.class);
+        logicalMetadata = field(CaptureRequest.class, "mLogicalCameraSettings", metadata);
+        copyRequest = CaptureRequest.class.getDeclaredConstructor(CaptureRequest.class);
+        copyRequest.setAccessible(true);
+        cameraParameters = params.getDeclaredConstructor(String.class);
+        cameraParameters.setAccessible(true);
+        client = key(keys, "l", FrontVideoPolicy.CLIENT);
+        mode = key(keys, "j0", FrontVideoPolicy.MODE);
+        recordMin = key(keys, "c0", FrontVideoPolicy.RECORD_MIN);
+        recordMax = key(keys, "b0", FrontVideoPolicy.RECORD_MAX);
+    }
+
+    private void install() {
+        List<XC_MethodHook.Unhook> hooks = new ArrayList<>();
+        try {
+            hooks.add(XposedBridge.hookMethod(configure, configureHook()));
+            hooks.add(XposedBridge.hookMethod(applyParameters, parametersHook()));
+            hooks.add(XposedBridge.hookMethod(createSession, sessionHook()));
+            hooks.add(XposedBridge.hookMethod(configured, configuredHook()));
+            hooks.add(XposedBridge.hookMethod(repeatingBurst, repeatingHook()));
+        } catch (RuntimeException | LinkageError e) {
+            for (var hook : hooks) hook.unhook();
+            throw e;
+        }
+    }
+
+    private XC_MethodHook configureHook() {
+        return new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                p.setObjectExtra(PREVIOUS, configuring.get());
+                configuring.remove();
+                try {
+                    if (!(frameworkDevice.get(p.thisObject) instanceof CameraDevice device)
+                            || !"1".equals(device.getId())) return;
+                    XposedHelpers.removeAdditionalInstanceField(device, GENERATION);
+                    boolean eligible = p.args[1] instanceof Enum<?> sessionMode
+                            && "DEFAULT".equals(sessionMode.name())
+                            && Integer.valueOf(CameraCharacteristics.LENS_FACING_FRONT)
+                                .equals(facing.invoke(capability.invoke(p.thisObject)));
+                    configuring.set(new Configuration(p.thisObject, device, generations.incrementAndGet(), eligible));
+                } catch (Exception | LinkageError e) {
+                    failure("core_config_unavailable", e);
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                var current = configuring.get();
+                if (current != null && p.hasThrowable()) invalidate(current);
+                if (p.getObjectExtra(PREVIOUS) instanceof Configuration previous) configuring.set(previous);
+                else configuring.remove();
+            }
+        };
+    }
+
+    private XC_MethodHook parametersHook() {
+        return new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                var config = configuring.get();
+                if (config == null || p.thisObject != config.core) return;
+                // X holds the Core2 device lock and has installed the new builder maps and outputs.
+                XposedHelpers.removeAdditionalInstanceField(config.device, GENERATION);
+                try {
+                    if (!config.eligible || p.args[0] == null || !logicalSdrOutputs(config.core)) return;
+                    String stock = (String) parameterString.get(p.args[0]);
+                    String parameters = FrontVideoPolicy.cameraParametersFor(profile, stock);
+                    if (parameters == null || !(previewBuilders.get(config.core) instanceof Map<?, ?> builders)
+                            || !(builders.get(new Pair<>(config.device.getId(), null))
+                                instanceof CaptureRequest.Builder preview)) return;
+                    if (!FrontVideoPolicy.isStockVideoRequest(preview.get(CaptureRequest.CONTROL_CAPTURE_INTENT),
+                            preview.get(client), preview.get(mode))) {
+                        event("skipped_template", config.generation);
+                        return;
+                    }
+                    if (profile.requiresNative60() && !FrontVideoPolicy.isConfiguredForNative60(stock)) {
+                        event("skipped_native_recording_fps", config.generation);
+                        return;
+                    }
+                    if (profile.cadence != FrontVideoPolicy.Cadence.NATIVE && !supportsFixed60(config.device)) {
+                        event("skipped_fixed_ae_not_advertised", config.generation);
+                        return;
+                    }
+                    if (profile.mode != 3) {
+                        config.experimentalParameters = cameraParameters.newInstance(parameters);
+                        config.stockParameters = p.args[0];
+                        // X builds the Camera2 template after u0. Defer the vendor write to just
+                        // before createCaptureSession, still under the same Core2 device lock.
+                        p.setResult(null);
+                    }
+                    config.prepared = true;
+                } catch (Exception | LinkageError e) {
+                    failure("profile_preparation_skipped", e);
+                }
+            }
+        };
+    }
+
+    private XC_MethodHook sessionHook() {
+        return new XC_MethodHook(XC_MethodHook.PRIORITY_LOWEST) {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                var config = configuring.get();
+                if (config == null || p.thisObject != config.device || !config.prepared) return;
+                if (!(p.args[0] instanceof SessionConfiguration session)
+                        || session.getSessionType() != SessionConfiguration.SESSION_REGULAR
+                        || !coreSessionCallback.isInstance(session.getStateCallback())) {
+                    restoreVendorParameters(config);
+                    return;
+                }
+                CaptureRequest stock = session.getSessionParameters();
+                try {
+                    CaptureRequest candidate = changeRequest(stock, true);
+                    if (candidate == null) {
+                        restoreVendorParameters(config);
+                        event("skipped_session_request_signature"
+                                + (stock == null ? " request=absent" : " ae="
+                                + stock.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
+                                + " ae_mode=" + stock.get(CaptureRequest.CONTROL_AE_MODE)
+                                + " intent=" + stock.get(CaptureRequest.CONTROL_CAPTURE_INTENT)
+                                + " client=" + stock.get(client) + " mode=" + stock.get(mode)
+                                + " vendor_min=" + stock.get(recordMin)
+                                + " vendor_max=" + stock.get(recordMax)), config.generation);
+                        return;
+                    }
+                    if (config.experimentalParameters != null) {
+                        XposedBridge.invokeOriginalMethod(applyParameters, config.core,
+                                new Object[]{config.experimentalParameters});
+                        event("vendor_mode_requested=1", config.generation);
+                    }
+                    if (candidate != stock) session.setSessionParameters(candidate);
+                    XposedHelpers.setAdditionalInstanceField(config.device, GENERATION, config.generation);
+                    XposedHelpers.setAdditionalInstanceField(session.getStateCallback(), GENERATION, config.generation);
+                    p.setObjectExtra(ATTEMPT, config);
+                    event("session_requested client=" + profile.clientFor(true) + " mode=" + profile.mode
+                            + " ae=" + candidate.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
+                            + " vendor_min=" + candidate.get(recordMin) + " vendor_max=" + candidate.get(recordMax),
+                            config.generation);
+                } catch (Exception | LinkageError e) {
+                    session.setSessionParameters(stock);
+                    invalidate(config);
+                    restoreVendorParameters(config);
+                    failure("session_configuration_skipped", e);
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.hasThrowable() && p.getObjectExtra(ATTEMPT) instanceof Configuration config) {
+                    invalidate(config);
+                    event("session_dispatch_failed_restart_required", config.generation);
+                }
+            }
+        };
+    }
+
+    private XC_MethodHook configuredHook() {
+        return new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (!(p.args[0] instanceof CameraCaptureSession session)) return;
+                Object generation = XposedHelpers.getAdditionalInstanceField(p.thisObject, GENERATION);
+                if (generation instanceof Long id
+                        && generation.equals(XposedHelpers.getAdditionalInstanceField(session.getDevice(), GENERATION))) {
+                    XposedHelpers.setAdditionalInstanceField(session, GENERATION, id);
+                    event("session_configured", id);
+                }
+            }
+        };
+    }
+
+    private XC_MethodHook repeatingHook() {
+        return new XC_MethodHook(XC_MethodHook.PRIORITY_LOWEST) {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (!(p.thisObject instanceof CameraCaptureSession session)
+                        || !(p.args[0] instanceof List<?> requests) || requests.isEmpty()
+                        || (!previewCallback.isInstance(p.args[1]) && !recordCallback.isInstance(p.args[1]))) return;
+                Object marker = XposedHelpers.getAdditionalInstanceField(session, GENERATION);
+                if (!(marker instanceof Long id)
+                        || !marker.equals(XposedHelpers.getAdditionalInstanceField(session.getDevice(), GENERATION))) return;
+                String stage = recordCallback.isInstance(p.args[1]) ? "record" : "preview";
+                try {
+                    var copies = new ArrayList<CaptureRequest>(requests.size());
+                    for (Object item : requests) {
+                        if (!(item instanceof CaptureRequest request)) return;
+                        CaptureRequest changed = changeRequest(request, false);
+                        if (changed == null) {
+                            event("skipped_repeating_stock_signature stage=" + stage
+                                    + " ae=" + request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
+                                    + " ae_mode=" + request.get(CaptureRequest.CONTROL_AE_MODE)
+                                    + " intent=" + request.get(CaptureRequest.CONTROL_CAPTURE_INTENT)
+                                    + " client=" + request.get(client) + " mode=" + request.get(mode)
+                                    + " vendor_min=" + request.get(recordMin)
+                                    + " vendor_max=" + request.get(recordMax), id);
+                            return;
+                        }
+                        copies.add(changed);
+                    }
+                    p.args[0] = copies;
+                    p.setObjectExtra(ATTEMPT, id);
+                } catch (Exception | LinkageError e) {
+                    event("burst_copies_discarded stage=" + stage + " error=" + e.getClass().getSimpleName(), id);
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (!(p.getObjectExtra(ATTEMPT) instanceof Long id)) return;
+                String stage = recordCallback.isInstance(p.args[1]) ? "record" : "preview";
+                if (p.hasThrowable()) {
+                    event("burst_dispatch_failed stage=" + stage, id);
+                } else {
+                    CaptureRequest sent = (CaptureRequest) ((List<?>) p.args[0]).get(0);
+                    event("burst_submitted stage=" + stage + " sequence=" + p.getResult()
+                            + " client=" + sent.get(client) + " mode=" + sent.get(mode)
+                            + " ae=" + sent.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
+                            + " vendor_min=" + sent.get(recordMin) + " vendor_max=" + sent.get(recordMax)
+                            + " cadence=" + profile.cadence.name(), id);
+                }
+            }
+        };
+    }
+
+    private CaptureRequest changeRequest(CaptureRequest stock, boolean session) throws ReflectiveOperationException {
+        if (stock == null || stock.isReprocess()
+                || !FrontVideoPolicy.isStockVideoRequest(stock.get(CaptureRequest.CONTROL_CAPTURE_INTENT),
+                        stock.get(client), stock.get(mode))) return null;
+        int requestedClient = profile.clientFor(session);
+        boolean fixed = profile.changesCadence(session);
+        boolean sync = profile.changesVendorMinimum(session);
+        if (profile.cadence != FrontVideoPolicy.Cadence.NATIVE) {
+            Range<Integer> range = stock.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
+            if (!Integer.valueOf(CaptureRequest.CONTROL_AE_MODE_ON).equals(stock.get(CaptureRequest.CONTROL_AE_MODE))
+                    || range == null || !FrontVideoPolicy.supportsStockAeCadence(session, range.getLower(), range.getUpper())) return null;
+            // In the initial template [15,30] is valid only because the private
+            // recording range independently confirms 60 fps. Do not broaden the
+            // guard to genuine 30-fps sessions or repeating requests.
+            if ((session || sync) && !FrontVideoPolicy.supportsStockVendorCadence(
+                    stock.get(recordMin), stock.get(recordMax))) return null;
+        }
+        if (profile.clientInRepeatingOnly && session) return stock;
+        // The platform copy constructor duplicates native settings and preserves targets and tags.
+        // Mutate the disposable copy only. If either write fails the original remains usable.
+        CaptureRequest copy = (CaptureRequest) copyRequest.newInstance(stock);
+        Object settings = logicalMetadata.get(copy);
+        if (settings == null || settings == logicalMetadata.get(stock)) throw new IllegalStateException();
+        if (requestedClient != 0) setMetadata.invoke(settings, client, requestedClient);
+        if (profile.mode != 3) setMetadata.invoke(settings, mode, profile.mode);
+        if (fixed) setMetadata.invoke(settings, CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, FIXED_60);
+        if (sync) setMetadata.invoke(settings, recordMin, FrontVideoPolicy.TARGET_FPS);
+        if (!Integer.valueOf(requestedClient).equals(copy.get(client))
+                || !Integer.valueOf(profile.mode).equals(copy.get(mode))
+                || (fixed && !FIXED_60.equals(copy.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)))
+                || (sync && !Integer.valueOf(FrontVideoPolicy.TARGET_FPS).equals(copy.get(recordMin)))) {
+            throw new IllegalStateException();
+        }
+        return copy;
+    }
+
+    private boolean supportsFixed60(CameraDevice device) throws android.hardware.camera2.CameraAccessException {
+        if (cameraManager == null) return false;
+        Range<Integer>[] advertised = cameraManager.getCameraCharacteristics(device.getId())
+                .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        if (advertised == null) return false;
+        for (Range<Integer> range : advertised) {
+            if (FIXED_60.equals(range)) return true;
+        }
+        return false;
+    }
+
+    private boolean logicalSdrOutputs(Object core) throws ReflectiveOperationException {
+        if (!(outputs.get(core) instanceof List<?> configured) || configured.isEmpty()
+                || Build.VERSION.SDK_INT < 33) return false;
+        for (Object item : configured) {
+            if (!(item instanceof Pair<?, ?> pair) || pair.second != null
+                    || !(pair.first instanceof OutputConfiguration output)
+                    || output.getDynamicRangeProfile() != DynamicRangeProfiles.STANDARD) return false;
+        }
+        return true;
+    }
+
+    private void restoreVendorParameters(Configuration config) {
+        if (config.stockParameters == null) return;
+        try {
+            XposedBridge.invokeOriginalMethod(applyParameters, config.core,
+                    new Object[]{config.stockParameters});
+            config.stockParameters = null;
+        } catch (Exception | LinkageError e) {
+            failure("vendor_restore_failed_restart_required", e);
+        }
+    }
+
+    private void invalidate(Configuration config) {
+        if (Long.valueOf(config.generation).equals(
+                XposedHelpers.getAdditionalInstanceField(config.device, GENERATION))) {
+            XposedHelpers.removeAdditionalInstanceField(config.device, GENERATION);
+        }
+    }
+
+    private void event(String text, long generation) {
+        if (logs.take(SystemClock.elapsedRealtime())) log(text + " profile=" + profile.setting + " gen=" + generation);
+    }
+
+    private void failure(String stage, Throwable e) {
+        if (errors.take(SystemClock.elapsedRealtime())) log(stage + " error=" + e.getClass().getSimpleName());
+    }
+
+    private static Method method(Class<?> holder, String name, Class<?> result, Class<?>... parameters)
+            throws ReflectiveOperationException {
+        Method method = holder.getDeclaredMethod(name, parameters);
+        if (method.getReturnType() != result) throw new NoSuchMethodException(name);
+        method.setAccessible(true);
+        return method;
+    }
+
+    private static Field field(Class<?> holder, String name, Class<?> type)
+            throws ReflectiveOperationException {
+        Field field = holder.getDeclaredField(name);
+        if (field.getType() != type) throw new NoSuchFieldException(name);
+        field.setAccessible(true);
+        return field;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static CaptureRequest.Key<Integer> key(Class<?> holder, String field, String name)
+            throws ReflectiveOperationException {
+        Object key = field(holder, field, CaptureRequest.Key.class).get(null);
+        if (!(key instanceof CaptureRequest.Key<?> actual) || !name.equals(actual.getName()))
+            throw new NoSuchFieldException(name);
+        return (CaptureRequest.Key<Integer>) actual;
+    }
+
+    private static String dexHash(String apk) throws Exception {
+        try (ZipFile zip = new ZipFile(apk)) {
+            var entry = zip.getEntry("classes2.dex");
+            if (entry == null || entry.getSize() != 10053532) return "";
+            var digest = MessageDigest.getInstance("SHA-256");
+            try (InputStream stream = zip.getInputStream(entry)) {
+                byte[] buffer = new byte[16384];
+                for (int n; (n = stream.read(buffer)) != -1;) digest.update(buffer, 0, n);
+            }
+            StringBuilder hex = new StringBuilder(64);
+            for (byte b : digest.digest()) {
+                hex.append(Character.forDigit((b >> 4) & 15, 16));
+                hex.append(Character.forDigit(b & 15, 16));
+            }
+            return hex.toString();
+        }
+    }
+
+    private static void log(String message) {
+        Log.i(TAG, "pkg=" + FrontVideoPolicy.PACKAGE + " EXPERIMENT " + message);
+    }
+}

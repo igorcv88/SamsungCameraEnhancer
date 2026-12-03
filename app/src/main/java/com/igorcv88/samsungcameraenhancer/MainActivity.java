@@ -1,27 +1,85 @@
 package com.igorcv88.samsungcameraenhancer;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Bundle;
-import android.widget.TextView;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.EnumMap;
+import java.util.Map;
 
 public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         ScrollView scroll = new ScrollView(this);
-        TextView text = new TextView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
         int padding = (int) (24 * getResources().getDisplayMetrics().density);
-        text.setPadding(padding, padding, padding, padding);
-        text.setTextSize(16);
-        text.setText("SamsungCameraEnhancer\n0.1.0-audit\n\n"
-                + "Read-only diagnostic build. No image, video, camera setting or capture result is modified.\n\n"
-                + "1. Enable the module in LSPosed.\n"
-                + "2. Select Samsung Camera, Snapchat and WhatsApp only.\n"
-                + "3. Force-stop and reopen each app before recording.\n"
-                + "4. Use scripts/collect-camera-audit.sh from the repository in Termux.\n\n"
-                + "Metadata goes to the local Android log (SCEAudit). No media, face coordinates, account information, paths or network transmission.\n\n"
-                + "Disable the module after testing and restart the three apps. This screen does not report LSPosed activation.");
-        scroll.addView(text);
+        content.setPadding(padding, padding, padding, padding);
+        TextView title = new TextView(this);
+        title.setText(getString(R.string.front_video_title, BuildConfig.VERSION_NAME));
+        title.setTextSize(20);
+        content.addView(title);
+
+        RadioGroup profiles = new RadioGroup(this);
+        Map<FrontVideoPolicy.Profile, RadioButton> buttons = new EnumMap<>(FrontVideoPolicy.Profile.class);
+        for (var profile : FrontVideoPolicy.Profile.values()) {
+            RadioButton button = new RadioButton(this);
+            button.setId(View.generateViewId());
+            button.setText(switch (profile) {
+                case STOCK -> R.string.profile_stock;
+                case CLIENT_FIXED -> R.string.profile_client_fixed;
+                case CLIENT_REPEAT -> R.string.profile_client_repeat;
+                case CLIENT_SYNC -> R.string.profile_client_sync;
+                case CLIENT_REPEAT_FIXED -> R.string.profile_client_repeat_fixed;
+                case CLIENT_REPEAT_SYNC -> R.string.profile_client_repeat_sync;
+                case CLIENT -> R.string.profile_client;
+                case MODE -> R.string.profile_mode;
+                case BOTH -> R.string.profile_both;
+            });
+            profiles.addView(button);
+            buttons.put(profile, button);
+        }
+        content.addView(profiles);
+        TextView instructions = new TextView(this);
+        instructions.setText(R.string.front_video_instructions);
+        content.addView(instructions);
+
+        try {
+            SharedPreferences prefs = experimentPreferences();
+            profiles.check(buttons.get(savedProfile(prefs)).getId());
+            buttons.forEach((profile, button) -> button.setOnClickListener(view -> {
+                if (prefs.edit().putString(FrontVideoPolicy.PROFILE, profile.setting).commit()) {
+                    Toast.makeText(this, R.string.front_video_restart, Toast.LENGTH_SHORT).show();
+                } else {
+                    profiles.check(buttons.get(savedProfile(prefs)).getId());
+                    Toast.makeText(this, R.string.front_video_save_failed, Toast.LENGTH_SHORT).show();
+                }
+            }));
+        } catch (SecurityException e) {
+            buttons.values().forEach(button -> button.setEnabled(false));
+            instructions.setText(R.string.front_video_preferences_unavailable);
+        }
+        scroll.addView(content);
         setContentView(scroll);
+    }
+
+    private FrontVideoPolicy.Profile savedProfile(SharedPreferences prefs) {
+        return FrontVideoPolicy.Profile.fromSetting(prefs.getString(FrontVideoPolicy.PROFILE, null));
+    }
+
+    // LSPosed shares this file with the scoped camera process. It contains the selected profile.
+    @SuppressWarnings("deprecation")
+    @SuppressLint("WorldReadableFiles")
+    private SharedPreferences experimentPreferences() {
+        return getSharedPreferences(FrontVideoPolicy.PREFS, Context.MODE_WORLD_READABLE);
     }
 }
