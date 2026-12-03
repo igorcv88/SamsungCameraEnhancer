@@ -1,0 +1,56 @@
+name: Audit APK
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # GitHub reports 64-character object IDs for this repository. checkout@v4
+      # treats that merge SHA as a branch name. Fetch the explicit head ref
+      # with the repository's object format and require the event's exact SHA.
+      - name: Checkout exact source
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unexpected Git object ID length"; exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          actual=$(git rev-parse FETCH_HEAD)
+          test "$actual" = "$EXPECTED_SHA" || { echo "Source changed: expected $EXPECTED_SHA, got $actual"; exit 1; }
+          git checkout --detach FETCH_HEAD
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: SDK
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+      - name: Test and assemble
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify signed APK
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk SamsungCameraEnhancer-0.1.0-audit-debug.apk
+          sha256sum SamsungCameraEnhancer-0.1.0-audit-debug.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SamsungCameraEnhancer-audit-debug
+          path: |
+            SamsungCameraEnhancer-0.1.0-audit-debug.apk
+            SHA256SUMS
+          retention-days: 1
