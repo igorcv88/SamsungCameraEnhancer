@@ -25,7 +25,7 @@ public final class MainActivity extends Activity {
         int padding = (int) (24 * getResources().getDisplayMetrics().density);
         content.setPadding(padding, padding, padding, padding);
         TextView title = new TextView(this);
-        title.setText(getString(R.string.front_video_title, FrontVideoPolicy.VERSION));
+        title.setText(getString(R.string.front_video_title, BuildConfig.VERSION_NAME));
         title.setTextSize(20);
         content.addView(title);
 

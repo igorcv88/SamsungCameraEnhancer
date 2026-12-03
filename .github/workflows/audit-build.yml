@@ -1,33 +1,42 @@
-name: Audit APK
+name: PR checks and signed APK
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_dispatch:
+concurrency:
+  group: sce-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      # GitHub reports 64-character object IDs for this repository. checkout@v4
-      # treats that merge SHA as a branch name. Fetch the explicit head ref
-      # with the repository's object format and require the event's exact SHA.
-      - name: Checkout exact source
+      - name: Checkout exact commit (SHA-1 or SHA-256)
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           SOURCE_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}
-          GIT_TERMINAL_PROMPT: '0'
+          GH_READ_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
+          set -euo pipefail
           case "${#EXPECTED_SHA}" in
             40) format=sha1 ;;
             64) format=sha256 ;;
-            *) echo "Unexpected Git object ID length"; exit 1 ;;
+            *) exit 1 ;;
           esac
           git init --object-format="$format" .
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-          git fetch --no-tags --depth=1 origin "$SOURCE_REF"
-          actual=$(git rev-parse FETCH_HEAD)
-          test "$actual" = "$EXPECTED_SHA" || { echo "Source changed: expected $EXPECTED_SHA, got $actual"; exit 1; }
-          git checkout --detach FETCH_HEAD
+          auth="$(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c "http.extraHeader=AUTHORIZATION: basic $auth" fetch --tags origin "$SOURCE_REF"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_SHA"
+          else
+            git merge-base --is-ancestor "$EXPECTED_SHA" FETCH_HEAD
+          fi
+          git checkout --detach "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -35,22 +44,47 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-      - name: SDK
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      - name: Ensure Android SDK
+        shell: bash
         run: |
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
-          test -x "$SDKMANAGER"
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
-      - name: Test and assemble
-        run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
-      - name: Verify signed APK
+          set -euo pipefail
+          if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+            test -x "$sdkmanager"
+            "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          fi
+      - name: Resolve preview version
+        id: version
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number || 1 }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 .github/scripts/version.py --preview --pr "$PR_NUMBER" --sha "$HEAD_SHA"
+      - name: Tests, lint and release compilation
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk SamsungCameraEnhancer-0.5.0-cadence-phase-debug.apk
-          sha256sum SamsungCameraEnhancer-0.5.0-cadence-phase-debug.apk > SHA256SUMS
-      - uses: actions/upload-artifact@v4
+          python3 .github/scripts/test_version.py
+          bash -n .github/scripts/sign-apk.sh
+          gradle --no-daemon --build-cache :app:testDebugUnitTest :app:lintDebug :app:assembleRelease -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE"
+      - name: Sign and verify owner PR APK
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          EXPECTED_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash .github/scripts/sign-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk "preview/SamsungCameraEnhancer-${EXPECTED_VERSION_NAME}.apk"
+      - name: Upload temporary signed APK
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner
+        uses: actions/upload-artifact@v4
         with:
-          name: SamsungCameraEnhancer-cadence-phase-debug
-          path: |
-            SamsungCameraEnhancer-0.5.0-cadence-phase-debug.apk
-            SHA256SUMS
+          name: SamsungCameraEnhancer-${{ steps.version.outputs.version_name }}
+          path: preview/
+          if-no-files-found: error
           retention-days: 1
+          compression-level: 0

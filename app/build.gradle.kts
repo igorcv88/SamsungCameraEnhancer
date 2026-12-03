@@ -7,9 +7,10 @@ android {
         applicationId = "com.igorcv88.samsungcameraenhancer"
         minSdk = 30
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5.0-cadence-phase"
+        versionCode = providers.gradleProperty("VERSION_CODE").orElse("5").get().toInt()
+        versionName = providers.gradleProperty("VERSION_NAME").orElse("0.5.0-cadence-phase").get()
     }
+    buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

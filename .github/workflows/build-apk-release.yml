@@ -1,0 +1,98 @@
+name: Build APK Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: sce-release
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact commit (SHA-1 or SHA-256)
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}
+          GH_READ_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth="$(printf 'x-access-token:%s' "$GH_READ_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c "http.extraHeader=AUTHORIZATION: basic $auth" fetch --tags origin "$SOURCE_REF"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_SHA"
+          else
+            git merge-base --is-ancestor "$EXPECTED_SHA" FETCH_HEAD
+          fi
+          git checkout --detach "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      - name: Ensure Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+            test -x "$sdkmanager"
+            "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          fi
+      - name: Resolve next version
+        id: version
+        run: python3 .github/scripts/version.py
+      - name: Tests, lint and release compilation
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          python3 .github/scripts/test_version.py
+          bash -n .github/scripts/sign-apk.sh
+          gradle --no-daemon --build-cache :app:testDebugUnitTest :app:lintDebug :app:assembleRelease -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE"
+      - name: Sign and verify release
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          EXPECTED_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash .github/scripts/sign-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk "release/SamsungCameraEnhancer-v${EXPECTED_VERSION_NAME}.apk"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Reruns never overwrite already published assets.
+          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            test "$(git rev-list -n 1 "$TAG_NAME")" = "$GITHUB_SHA"
+            echo "Release $TAG_NAME already exists for this commit."
+            exit 0
+          fi
+          previous="$(git tag --list 'v0.5.*' --sort=-version:refname | grep -vxF "$TAG_NAME" | head -n 1 || true)"
+          notes=()
+          if [[ -n "$previous" ]]; then notes+=(--notes-start-tag "$previous"); fi
+          gh release create "$TAG_NAME" release/*.apk release/*.sha256 release/build-info.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "SamsungCameraEnhancer $TAG_NAME" --generate-notes "${notes[@]}" \
+            --notes "Experimental front-camera ISP profiles; color parity with Snapchat and physical stabilization are not yet validated."
