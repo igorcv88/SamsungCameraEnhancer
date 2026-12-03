@@ -41,16 +41,16 @@ jobs:
           test -x "$SDKMANAGER"
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
       - name: Test and assemble
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+        run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - name: Verify signed APK
         run: |
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk SamsungCameraEnhancer-0.1.0-audit-debug.apk
-          sha256sum SamsungCameraEnhancer-0.1.0-audit-debug.apk > SHA256SUMS
+          cp app/build/outputs/apk/debug/app-debug.apk SamsungCameraEnhancer-0.2.0-front-video-debug.apk
+          sha256sum SamsungCameraEnhancer-0.2.0-front-video-debug.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: SamsungCameraEnhancer-audit-debug
+          name: SamsungCameraEnhancer-front-video-debug
           path: |
-            SamsungCameraEnhancer-0.1.0-audit-debug.apk
+            SamsungCameraEnhancer-0.2.0-front-video-debug.apk
             SHA256SUMS
           retention-days: 1

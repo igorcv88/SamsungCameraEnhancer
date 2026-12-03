@@ -1,6 +1,6 @@
 # SamsungCameraEnhancer
 
-Experimental LSPosed module for diagnosing camera processing differences on Samsung devices. The initial version is **read-only**: no filters, no camera or encoder parameter changes, no HAL patch, no root commands inside the module. This is not a camera-quality enhancement yet.
+Experimental LSPosed module for Samsung camera processing. The opt-in front video experiment is scoped to the audited Galaxy S25 Ultra build. See the [investigation and physical test protocol](docs/front-video-experiment.md).
 
 ## Install and collect
 
@@ -23,7 +23,7 @@ Experimental LSPosed module for diagnosing camera processing differences on Sams
 
 A successful build does not validate runtime instrumentation. The Samsung native camera may use private/native paths that bypass these framework entry points. Vendor tags may be hidden by firmware; a missing tag is not equivalent to OFF. The SDK hooks are diagnostic and do not establish that the active path uses that SDK. No raw video or APKs from Samsung/Snapchat/WhatsApp are included. This debug artifact uses the CI debug signing key; subsequent builds may require uninstalling the old debug APK if keys differ.
 
-The module is intended for controlled experiments, not continuous use. No planned color transformation should be implemented before collecting comparative capture evidence.
+The front video experiment is intended for controlled A/B tests. Its color and motion on a physical device have yet to be validated.
 
 ## License
 

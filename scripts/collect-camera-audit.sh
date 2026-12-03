@@ -4,7 +4,7 @@ umask 077
 command -v zip >/dev/null || { echo "Install zip in Termux: pkg install zip"; exit 1; }
 OUT="$HOME/SCEAudit_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$OUT"
-echo "Enable the module for the three apps in LSPosed before starting."
+echo "Enable the module in LSPosed for the apps used in this test."
 echo "Use the front camera and the same lighting, no effects. Finish any active recording first."
 test_camera() {
     local label="$1" pkg="$2" instructions="$3" start
@@ -20,10 +20,24 @@ test_camera() {
     printf '%s END %s\n' "$(date -Iseconds)" "$label" >> "$OUT/timeline.txt"
     grep -q "pkg=$pkg " "$OUT/$label.txt" || echo "WARNING: No module logs for $pkg; check LSPosed scope."
 }
-test_camera SAMSUNG_FHD30 com.sec.android.app.camera "Samsung: FHD30 SDR"
-test_camera SNAPCHAT_HD com.snapchat.android "Snapchat: HD, no lens/filter"
-test_camera WHATSAPP com.whatsapp "WhatsApp: front video"
-test_camera SAMSUNG_UHD60 com.sec.android.app.camera "Samsung: UHD60 SDR"
+case "${1:-audit}" in
+    front-video)
+        test_camera FHD30_OFF com.sec.android.app.camera "Disable the experiment in SamsungCameraEnhancer. Samsung front FHD30 SDR."
+        test_camera UHD60_OFF com.sec.android.app.camera "Keep the experiment disabled. Samsung front UHD60 SDR HEVC."
+        test_camera FHD30_ON com.sec.android.app.camera "Enable the experiment in SamsungCameraEnhancer. Samsung front FHD30 SDR."
+        test_camera UHD60_ON com.sec.android.app.camera "Keep the experiment enabled. Samsung front UHD60 SDR HEVC."
+        ;;
+    audit)
+        test_camera SAMSUNG_FHD30 com.sec.android.app.camera "Samsung: FHD30 SDR"
+        test_camera SNAPCHAT_HD com.snapchat.android "Snapchat: HD, no lens/filter"
+        test_camera WHATSAPP com.whatsapp "WhatsApp: front video"
+        test_camera SAMSUNG_UHD60 com.sec.android.app.camera "Samsung: UHD60 SDR"
+        ;;
+    *)
+        echo "Usage: $0 [audit|front-video]" >&2
+        exit 2
+        ;;
+esac
 DEST="/sdcard/Download/$(basename "$OUT").zip"
 (cd "$OUT" && zip -q -r "$HOME/$(basename "$DEST")" .)
 su -c "cp '$HOME/$(basename "$DEST")' '$DEST'"

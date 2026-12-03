@@ -2,12 +2,13 @@ plugins { id("com.android.application") }
 android {
     namespace = "com.igorcv88.samsungcameraenhancer"
     compileSdk = 36
+    buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = "com.igorcv88.samsungcameraenhancer"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-audit"
+        versionCode = 2
+        versionName = "0.2.0-front-video"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
