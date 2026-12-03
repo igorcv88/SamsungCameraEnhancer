@@ -13,10 +13,11 @@ Experimental LSPosed module for diagnosing camera processing differences on Sams
 
 - Camera open requests, session configuration (including dynamic-range profile when available).
 - Sampled request **BUILD** (constructed, not necessarily used), **SUBMIT_OK** (first request in an accepted submission) and **RESULT** (TotalCaptureResult construction). Results are not proof of an individual pixel's processing. Capture results may not be exposed in vendor/native-only paths.
+- Samsung Camera Core2 preview and recording callbacks verified in the supplied 17.0.00.43 APK, with paired request/result snapshots (frame/sequence identifiers). Standard Camera2 results also include paired request metadata.
 - Allowlisted public and Samsung vendor tags from the exposed metadata keys; unavailable keys are not fabricated. Curves and numeric arrays are chunked; record IDs are process-local. No face rectangles, images, location, account data, file names or arbitrary metadata objects.
 - Recorder configuration and video-only MediaCodec configuration.
 - Samsung v4 Camera SDK method observations in Snapchat, when the classes and methods exist.
-- Each process samples at most 100 snapshots per stage at 2-second intervals and at most 240 lifecycle/SDK/codec events. Restart each app to reset limits. Hook misses are visible as WARN/HOOK count=0. No dependence on obfuscated app classes for Camera2 hooks.
+- Each process samples at most 100 samples per independent stream at 2-second intervals (a result sample may include a paired request) and at most 240 lifecycle/SDK/codec events. Restart each app to reset limits. Hook misses are visible as WARN/HOOK count=0. No dependence on obfuscated app classes for Camera2 hooks.
 
 ## Limits
 
