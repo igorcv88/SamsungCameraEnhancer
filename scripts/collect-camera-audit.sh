@@ -1,0 +1,31 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -eu
+umask 077
+command -v zip >/dev/null || { echo "Install zip in Termux: pkg install zip"; exit 1; }
+OUT="$HOME/SCEAudit_$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$OUT"
+echo "Enable the module for the three apps in LSPosed before starting."
+echo "Use the front camera and the same lighting, no effects. Finish any active recording first."
+test_camera() {
+    local label="$1" pkg="$2" instructions="$3" start
+    echo
+    echo "$instructions"
+    read -r -p "ENTER to force-stop $pkg and start the test: " _
+    start=$(date '+%m-%d %H:%M:%S.000')
+    printf '%s BEGIN %s\n' "$(date -Iseconds)" "$label" >> "$OUT/timeline.txt"
+    su -c "am force-stop '$pkg'"
+    echo "Open the app, select front camera, wait 5s, record for 15s, stop, then return here."
+    read -r -p "ENTER after finishing the recording: " _
+    su -c "logcat -b main -d -v threadtime -T '$start' SCEAudit:I '*:S'" > "$OUT/$label.txt" 2>&1
+    printf '%s END %s\n' "$(date -Iseconds)" "$label" >> "$OUT/timeline.txt"
+    grep -q "pkg=$pkg " "$OUT/$label.txt" || echo "WARNING: No module logs for $pkg; check LSPosed scope."
+}
+test_camera SAMSUNG_FHD30 com.sec.android.app.camera "Samsung: FHD30 SDR"
+test_camera SNAPCHAT_HD com.snapchat.android "Snapchat: HD, no lens/filter"
+test_camera WHATSAPP com.whatsapp "WhatsApp: front video"
+test_camera SAMSUNG_UHD60 com.sec.android.app.camera "Samsung: UHD60 SDR"
+DEST="/sdcard/Download/$(basename "$OUT").zip"
+(cd "$OUT" && zip -q -r "$HOME/$(basename "$DEST")" .)
+su -c "cp '$HOME/$(basename "$DEST")' '$DEST'"
+echo "Saved: $DEST"
+echo "Disable the module and restart the three apps after testing."

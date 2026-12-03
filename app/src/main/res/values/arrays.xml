@@ -1,0 +1,7 @@
+<resources>
+    <string-array name="xposed_scope">
+        <item>com.sec.android.app.camera</item>
+        <item>com.snapchat.android</item>
+        <item>com.whatsapp</item>
+    </string-array>
+</resources>
