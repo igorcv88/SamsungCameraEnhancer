@@ -5,14 +5,16 @@ final class FrontVideoPolicy {
     static final String MODULE = "com.igorcv88.samsungcameraenhancer";
     static final String PREFS = "front_video";
     static final String PROFILE = "isp_profile";
-    static final String VERSION = "0.5.0-cadence-phase";
+    static final String VERSION = "0.6.0-color-probes";
     static final String CLIENT = "samsung.android.control.cameraClient";
     static final String MODE = "samsung.android.control.shootingMode";
+    static final String LIGHT = "samsung.android.control.lightConditionEnableMode";
     static final String RECORD_MIN = "samsung.android.control.recordingMinFps";
     static final String RECORD_MAX = "samsung.android.control.recordingMaxFps";
     static final int TARGET_FPS = 60;
 
     enum Cadence { NATIVE, FIXED_AE, FIXED_AE_AND_VENDOR }
+    enum ColorProbe { NONE, LIGHT_CONDITION, AE_BIAS, HIGH_QUALITY }
 
     enum Profile {
         STOCK("stock", 0, 3),
@@ -21,6 +23,9 @@ final class FrontVideoPolicy {
         CLIENT_SYNC("client_sync", 4, 3, Cadence.FIXED_AE_AND_VENDOR, false),
         CLIENT_REPEAT_FIXED("client_repeat_fixed", 4, 3, Cadence.FIXED_AE, true),
         CLIENT_REPEAT_SYNC("client_repeat_sync", 4, 3, Cadence.FIXED_AE_AND_VENDOR, true),
+        COLOR_LIGHT("color_light", 4, 3, Cadence.FIXED_AE, true, ColorProbe.LIGHT_CONDITION),
+        COLOR_EXPOSURE("color_exposure", 4, 3, Cadence.FIXED_AE, true, ColorProbe.AE_BIAS),
+        COLOR_HQ("color_hq", 4, 3, Cadence.FIXED_AE, true, ColorProbe.HIGH_QUALITY),
         CLIENT("client", 4, 3),
         MODE("mode", 0, 1),
         BOTH("both", 4, 1);
@@ -30,17 +35,24 @@ final class FrontVideoPolicy {
         final int mode;
         final Cadence cadence;
         final boolean clientInRepeatingOnly;
+        final ColorProbe colorProbe;
 
         Profile(String setting, int client, int mode) {
             this(setting, client, mode, Cadence.NATIVE, false);
         }
 
         Profile(String setting, int client, int mode, Cadence cadence, boolean clientInRepeatingOnly) {
+            this(setting, client, mode, cadence, clientInRepeatingOnly, ColorProbe.NONE);
+        }
+
+        Profile(String setting, int client, int mode, Cadence cadence, boolean clientInRepeatingOnly,
+                ColorProbe colorProbe) {
             this.setting = setting;
             this.client = client;
             this.mode = mode;
             this.cadence = cadence;
             this.clientInRepeatingOnly = clientInRepeatingOnly;
+            this.colorProbe = colorProbe;
         }
 
         int clientFor(boolean session) {
@@ -54,6 +66,10 @@ final class FrontVideoPolicy {
 
         boolean changesVendorMinimum(boolean session) {
             return cadence == Cadence.FIXED_AE_AND_VENDOR && changesCadence(session);
+        }
+
+        ColorProbe colorFor(boolean session) {
+            return session ? ColorProbe.NONE : colorProbe;
         }
 
         boolean requiresNative60() {
@@ -130,6 +146,25 @@ final class FrontVideoPolicy {
     static boolean isStockVideoRequest(Integer intent, Integer client, Integer mode) {
         return (Integer.valueOf(1).equals(intent) || Integer.valueOf(3).equals(intent))
                 && Integer.valueOf(0).equals(client) && Integer.valueOf(3).equals(mode);
+    }
+
+    // R5 exposureTime*ISO differs by ~0.88 EV in representative, not perfectly
+    // matched frames. Test a bounded +0.75 EV AE target, not manual gain.
+    // Return null if the stock request is already user-compensated or locked,
+    // or the advertised range/step cannot implement a small positive bias.
+    static Integer exposureProbeSteps(Integer stock, Boolean locked, double step, int lower, int upper) {
+        if (!Integer.valueOf(0).equals(stock) || !Boolean.FALSE.equals(locked)
+                || !Double.isFinite(step) || step <= 0 || lower > 0 || upper <= 0) return null;
+        long rounded = Math.round(0.75 / step);
+        if (rounded < 1 || rounded > upper) return null;
+        double actual = rounded * step;
+        return actual >= 0.5 && actual <= 1.0 ? (int) rounded : null;
+    }
+
+    static boolean supportsMode(int[] advertised, int desired) {
+        if (advertised == null) return false;
+        for (int value : advertised) if (value == desired) return true;
+        return false;
     }
 
     private FrontVideoPolicy() {}

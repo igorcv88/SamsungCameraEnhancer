@@ -88,7 +88,7 @@ final class FrontVideoExperiment {
     private final Method capability, facing, setMetadata;
     private final Field frameworkDevice, previewBuilders, outputs, parameterString, logicalMetadata;
     private final Constructor<?> copyRequest, cameraParameters;
-    private final CaptureRequest.Key<Integer> client, mode, recordMin, recordMax;
+    private final CaptureRequest.Key<Integer> client, mode, recordMin, recordMax, light;
     private final Class<?> coreSessionCallback, previewCallback, recordCallback;
 
     private static final class Configuration {
@@ -148,6 +148,10 @@ final class FrontVideoExperiment {
         mode = key(keys, "j0", FrontVideoPolicy.MODE);
         recordMin = key(keys, "c0", FrontVideoPolicy.RECORD_MIN);
         recordMax = key(keys, "b0", FrontVideoPolicy.RECORD_MAX);
+        // M was verified against the exact APK and used successfully in R1.
+        // Resolve only for the new light arm, so old profiles cannot regress.
+        light = profile.colorProbe == FrontVideoPolicy.ColorProbe.LIGHT_CONDITION
+                ? key(keys, "M", FrontVideoPolicy.LIGHT) : null;
     }
 
     private void install() {
@@ -247,7 +251,7 @@ final class FrontVideoExperiment {
                 }
                 CaptureRequest stock = session.getSessionParameters();
                 try {
-                    CaptureRequest candidate = changeRequest(stock, true);
+                    CaptureRequest candidate = changeRequest(stock, true, config.device);
                     if (candidate == null) {
                         restoreVendorParameters(config);
                         event("skipped_session_request_signature"
@@ -318,7 +322,7 @@ final class FrontVideoExperiment {
                     var copies = new ArrayList<CaptureRequest>(requests.size());
                     for (Object item : requests) {
                         if (!(item instanceof CaptureRequest request)) return;
-                        CaptureRequest changed = changeRequest(request, false);
+                        CaptureRequest changed = changeRequest(request, false, session.getDevice());
                         if (changed == null) {
                             event("skipped_repeating_stock_signature stage=" + stage
                                     + " ae=" + request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
@@ -349,13 +353,19 @@ final class FrontVideoExperiment {
                             + " client=" + sent.get(client) + " mode=" + sent.get(mode)
                             + " ae=" + sent.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
                             + " vendor_min=" + sent.get(recordMin) + " vendor_max=" + sent.get(recordMax)
-                            + " cadence=" + profile.cadence.name(), id);
+                            + " cadence=" + profile.cadence.name()
+                            + " color_probe=" + profile.colorProbe.name()
+                            + " ev_steps=" + sent.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)
+                            + " nr=" + sent.get(CaptureRequest.NOISE_REDUCTION_MODE)
+                            + " edge=" + sent.get(CaptureRequest.EDGE_MODE)
+                            + (light == null ? "" : " light=" + sent.get(light)), id);
                 }
             }
         };
     }
 
-    private CaptureRequest changeRequest(CaptureRequest stock, boolean session) throws ReflectiveOperationException {
+    private CaptureRequest changeRequest(CaptureRequest stock, boolean session, CameraDevice device)
+            throws ReflectiveOperationException, android.hardware.camera2.CameraAccessException {
         if (stock == null || stock.isReprocess()
                 || !FrontVideoPolicy.isStockVideoRequest(stock.get(CaptureRequest.CONTROL_CAPTURE_INTENT),
                         stock.get(client), stock.get(mode))) return null;
@@ -382,6 +392,7 @@ final class FrontVideoExperiment {
         if (profile.mode != 3) setMetadata.invoke(settings, mode, profile.mode);
         if (fixed) setMetadata.invoke(settings, CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, FIXED_60);
         if (sync) setMetadata.invoke(settings, recordMin, FrontVideoPolicy.TARGET_FPS);
+        if (!applyColorProbe(profile.colorFor(session), stock, copy, settings, device)) return null;
         if (!Integer.valueOf(requestedClient).equals(copy.get(client))
                 || !Integer.valueOf(profile.mode).equals(copy.get(mode))
                 || (fixed && !FIXED_60.equals(copy.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)))
@@ -389,6 +400,47 @@ final class FrontVideoExperiment {
             throw new IllegalStateException();
         }
         return copy;
+    }
+
+    // All probes modify only the disposable copy of the late repeating request.
+    // No writes to result-only liveHdrState, AWB, matrices, or frame timing.
+    private boolean applyColorProbe(FrontVideoPolicy.ColorProbe probe, CaptureRequest stock,
+                                    CaptureRequest copy, Object settings, CameraDevice device)
+            throws ReflectiveOperationException, android.hardware.camera2.CameraAccessException {
+        if (probe == FrontVideoPolicy.ColorProbe.NONE) return true;
+        if (probe == FrontVideoPolicy.ColorProbe.LIGHT_CONDITION) {
+            Integer value = stock.get(light);
+            if (!Integer.valueOf(0).equals(value) && !Integer.valueOf(1).equals(value)) return false;
+            setMetadata.invoke(settings, light, 1);
+            return Integer.valueOf(1).equals(copy.get(light));
+        }
+        if (cameraManager == null) return false;
+        CameraCharacteristics caps = cameraManager.getCameraCharacteristics(device.getId());
+        if (probe == FrontVideoPolicy.ColorProbe.AE_BIAS) {
+            var range = caps.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+            var step = caps.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+            if (range == null || step == null) return false;
+            Integer target = FrontVideoPolicy.exposureProbeSteps(
+                    stock.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION),
+                    stock.get(CaptureRequest.CONTROL_AE_LOCK), step.doubleValue(),
+                    range.getLower(), range.getUpper());
+            if (target == null) return false;
+            setMetadata.invoke(settings, CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, target);
+            return target.equals(copy.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION));
+        }
+        if (probe == FrontVideoPolicy.ColorProbe.HIGH_QUALITY) {
+            if (!FrontVideoPolicy.supportsMode(caps.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES),
+                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+                    || !FrontVideoPolicy.supportsMode(caps.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES),
+                    CaptureRequest.EDGE_MODE_HIGH_QUALITY)) return false;
+            if (!Integer.valueOf(CaptureRequest.NOISE_REDUCTION_MODE_FAST).equals(stock.get(CaptureRequest.NOISE_REDUCTION_MODE))
+                    || !Integer.valueOf(CaptureRequest.EDGE_MODE_FAST).equals(stock.get(CaptureRequest.EDGE_MODE))) return false;
+            setMetadata.invoke(settings, CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
+            setMetadata.invoke(settings, CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY);
+            return Integer.valueOf(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY).equals(copy.get(CaptureRequest.NOISE_REDUCTION_MODE))
+                    && Integer.valueOf(CaptureRequest.EDGE_MODE_HIGH_QUALITY).equals(copy.get(CaptureRequest.EDGE_MODE));
+        }
+        return false;
     }
 
     private boolean supportsFixed60(CameraDevice device) throws android.hardware.camera2.CameraAccessException {
