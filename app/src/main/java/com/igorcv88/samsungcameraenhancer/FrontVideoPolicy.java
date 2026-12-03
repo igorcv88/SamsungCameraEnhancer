@@ -5,12 +5,20 @@ final class FrontVideoPolicy {
     static final String MODULE = "com.igorcv88.samsungcameraenhancer";
     static final String PREFS = "front_video";
     static final String PROFILE = "isp_profile";
-    static final String VERSION = "0.3.0-isp-profile";
+    static final String VERSION = "0.4.0-isp-cadence";
     static final String CLIENT = "samsung.android.control.cameraClient";
     static final String MODE = "samsung.android.control.shootingMode";
+    static final String RECORD_MIN = "samsung.android.control.recordingMinFps";
+    static final String RECORD_MAX = "samsung.android.control.recordingMaxFps";
+    static final int TARGET_FPS = 60;
+
+    enum Cadence { NATIVE, FIXED_AE, FIXED_AE_AND_VENDOR }
 
     enum Profile {
         STOCK("stock", 0, 3),
+        CLIENT_FIXED("client_fixed", 4, 3, Cadence.FIXED_AE, false),
+        CLIENT_REPEAT("client_repeat", 4, 3, Cadence.NATIVE, true),
+        CLIENT_SYNC("client_sync", 4, 3, Cadence.FIXED_AE_AND_VENDOR, false),
         CLIENT("client", 4, 3),
         MODE("mode", 0, 1),
         BOTH("both", 4, 1);
@@ -18,11 +26,27 @@ final class FrontVideoPolicy {
         final String setting;
         final int client;
         final int mode;
+        final Cadence cadence;
+        final boolean clientInRepeatingOnly;
 
         Profile(String setting, int client, int mode) {
+            this(setting, client, mode, Cadence.NATIVE, false);
+        }
+
+        Profile(String setting, int client, int mode, Cadence cadence, boolean clientInRepeatingOnly) {
             this.setting = setting;
             this.client = client;
             this.mode = mode;
+            this.cadence = cadence;
+            this.clientInRepeatingOnly = clientInRepeatingOnly;
+        }
+
+        int clientFor(boolean session) {
+            return session && clientInRepeatingOnly ? 0 : client;
+        }
+
+        boolean requiresNative60() {
+            return cadence != Cadence.NATIVE || clientInRepeatingOnly;
         }
 
         static Profile fromSetting(String setting) {
@@ -65,6 +89,22 @@ final class FrontVideoPolicy {
             if (parameters[index].equals("shootingmode=3")) parameters[index] = "shootingmode=1";
         }
         return String.join(";", parameters);
+    }
+
+    static boolean isConfiguredForNative60(String parameters) {
+        if (parameters == null) return false;
+        boolean found = false;
+        for (String parameter : parameters.split(";")) {
+            if (!parameter.startsWith("recording-fps=")) continue;
+            if (found || !parameter.equals("recording-fps=" + TARGET_FPS)) return false;
+            found = true;
+        }
+        return found;
+    }
+
+    static boolean supportsStockVendorCadence(Integer minimum, Integer maximum) {
+        return maximum != null && maximum == TARGET_FPS
+                && minimum != null && (minimum == 15 || minimum == TARGET_FPS);
     }
 
     static boolean isStockVideoRequest(Integer intent, Integer client, Integer mode) {

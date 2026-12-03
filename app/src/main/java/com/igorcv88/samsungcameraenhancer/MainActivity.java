@@ -36,6 +36,9 @@ public final class MainActivity extends Activity {
             button.setId(View.generateViewId());
             button.setText(switch (profile) {
                 case STOCK -> R.string.profile_stock;
+                case CLIENT_FIXED -> R.string.profile_client_fixed;
+                case CLIENT_REPEAT -> R.string.profile_client_repeat;
+                case CLIENT_SYNC -> R.string.profile_client_sync;
                 case CLIENT -> R.string.profile_client;
                 case MODE -> R.string.profile_mode;
                 case BOTH -> R.string.profile_both;

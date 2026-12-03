@@ -63,6 +63,39 @@ public final class FrontVideoPolicyTest {
         assertNull(FrontVideoPolicy.cameraParametersFor(CLIENT, "shootingmode=3;"));
     }
 
+    @Test public void cadenceArmsKeepTheNativeShootingModeAndVaryOneControlAtATime() {
+        var fixed = FrontVideoPolicy.Profile.CLIENT_FIXED;
+        var late = FrontVideoPolicy.Profile.CLIENT_REPEAT;
+        var sync = FrontVideoPolicy.Profile.CLIENT_SYNC;
+        assertEquals(FrontVideoPolicy.Cadence.FIXED_AE, fixed.cadence);
+        assertEquals(FrontVideoPolicy.Cadence.FIXED_AE_AND_VENDOR, sync.cadence);
+        assertEquals(FrontVideoPolicy.Cadence.NATIVE, late.cadence);
+        for (var profile : new FrontVideoPolicy.Profile[]{fixed, late, sync}) {
+            assertTrue(profile.requiresNative60());
+            assertEquals(3, profile.mode);
+            assertEquals(4, profile.clientFor(false));
+            assertEquals(PARAMS, FrontVideoPolicy.cameraParametersFor(profile, PARAMS));
+        }
+        assertEquals(4, fixed.clientFor(true));
+        assertEquals(4, sync.clientFor(true));
+        assertEquals(0, late.clientFor(true));
+        assertFalse(CLIENT.requiresNative60());
+        assertFalse(MODE.requiresNative60());
+    }
+
+    @Test public void requiresTheStockHighFrequencyConfiguration() {
+        assertTrue(FrontVideoPolicy.isConfiguredForNative60(PARAMS));
+        assertFalse(FrontVideoPolicy.isConfiguredForNative60(PARAMS.replace("60", "30")));
+        assertFalse(FrontVideoPolicy.isConfiguredForNative60(PARAMS + "recording-fps=60;"));
+        assertFalse(FrontVideoPolicy.isConfiguredForNative60("other-recording-fps=60;"));
+        assertFalse(FrontVideoPolicy.isConfiguredForNative60(null));
+        assertTrue(FrontVideoPolicy.supportsStockVendorCadence(15, 60));
+        assertTrue(FrontVideoPolicy.supportsStockVendorCadence(60, 60));
+        assertFalse(FrontVideoPolicy.supportsStockVendorCadence(15, 30));
+        assertFalse(FrontVideoPolicy.supportsStockVendorCadence(null, 60));
+        assertFalse(FrontVideoPolicy.supportsStockVendorCadence(15, null));
+    }
+
     @Test public void admitsBothStockVideoIntentsAndRequiresStockVendorValues() {
         assertTrue(FrontVideoPolicy.isStockVideoRequest(1, 0, 3));
         assertTrue(FrontVideoPolicy.isStockVideoRequest(3, 0, 3));

@@ -30,3 +30,47 @@ Primeiro compare A com Original. Depois, B mede o efeito do modo com cliente sto
 3. Com A ligado, abra traseira, foto e HDR para confirmar o caminho original. Se houver falha, selecione **Original Samsung** ou desative o módulo no LSPosed e force a parada da câmera. Em Termux com root, rode `bash collect-camera-audit.sh front-video client` para o primeiro A/B. Use `mode` ou `both` nas rodadas correspondentes. O ZIP contém logs locais, sem clipes.
 
 A alternativa Snapchat 60 FPS com VDIS continua dependente de um perfil frontal suportado e de medição de cadência real. O experimento atual deixa o Snapchat como referência.
+
+## R3 e prioridade da versão 0.4.0
+
+A análise leu os 74 blocos completos de metadados e os cinco arquivos comparativos. Os vídeos correspondem ao teste visual anterior aos trechos registrados em R3. Não há sessão A+B em R3. A correspondência dos vídeos MODO1/2/3 com A/B/A+B vem da seleção relatada no teste físico.
+
+| Vídeo | HEVC SDR | FPS médios no stream | Intervalo mediano entre PTS | Bitrate de vídeo |
+| --- | --- | ---: | ---: | ---: |
+| Original | 3840×2160 | 59,35 | 16,67 ms | 115,35 Mbps |
+| MODO1 | 3840×2160 | 29,98 | 33,36 ms | 109,93 Mbps |
+| MODO2 | 3840×2160 | 29,98 | 33,36 ms | 110,96 Mbps |
+| MODO3 | 3840×2160 | 29,98 | 33,36 ms | 107,83 Mbps |
+| Snapchat | 1920×1080 | 30,00 | 33,33 ms | 8,77 Mbps |
+
+Todos declaram HEVC Main, 8-bit 4:2:0 e BT.709 de faixa limitada. A cadência de MODO2 no arquivo é 29,98 fps, embora a Galeria exiba 29. Amostras de quadro e a captura corrigida são consistentes com B mais acinzentado e A+B mais próximo do Snapchat. A reprodução de pele, a separação dos lábios e os meios-tons continuam diferentes. Enquadramento, pose e exposição variam entre os clipes, então a comparação é visual e qualitativa.
+
+| R3 | Cliente / modo no HAL | Duração do frame | Exposição | Preto dinâmico | VDIS / estabilização |
+| --- | --- | ---: | ---: | ---: | --- |
+| A, geração 2, sequência 3 | 4 / 3 | 33,359906 ms | 33,244662 ms | 64 | margem 20, operação 103 |
+| A, geração 3, sequência 1 | 4 / 3 | 33,396385 ms | 33,244662 ms | 256,25 | margem 20, operação 103 |
+| B, geração 2, sequência 3 | 0 / 1 | 33,359906 ms | 33,244662 ms | 64 | margem ausente, operação 0 |
+
+As dez amostras de gravação mantêm AE automático, faixa [15,60], exposição de 33,244662 ms e cadência de sensor próxima de 30. O limite de exposição de um frame a 60 fps seria cerca de 16,67 ms. O gravador continuou configurado para 60 fps, HEVC e 120 Mbps. Portanto a redução já ocorria na captura. A faixa variável deixa o AE usar uma exposição longa, mas um modo de leitura limitado a 30 poderia produzir exatamente o mesmo conjunto de medições. A troca de preto já aparece no primeiro frame de prévia coletado na segunda sessão A, após reabrir a câmera. Modo nominal, estabilização, cadência e nível branco 1023 coexistem com os dois níveis pretos. Isso faz do preto um sinal dependente da sessão e insuficiente para identificar sozinho um modo de leitura ou a cromática.
+
+### Cadência e configuração
+
+O DEX mostra `x8.r.l` obtendo uma faixa de `a9.k.j` e passando os limites para `x8.k.e`. Esse setter escreve `recordingMinFps` e `recordingMaxFps` nas chaves Core2 `c0` e `b0`. O máximo também alimenta `recording-fps` em `MakerBase.buildCameraParameter`. A frontal anuncia [60,60], e as duas chaves privadas aparecem na lista Samsung de parâmetros de sessão. O mapa público anuncia duração mínima de ~33,33 ms em UHD, apesar dos 60 reais no caminho stock Samsung. O módulo conserva o grafo SDR nativo e só habilita os braços novos se a própria configuração privada da Samsung já solicitar 60. UHD60 é o alvo de validação. A guarda também admite outros modos frontais SDR nativos de 60 fps.
+
+| Perfil novo | Parâmetro Camera2 inicial | Lotes de prévia e gravação |
+| --- | --- | --- |
+| A · AE fixo em 60 FPS | cliente 4, AE [60,60] | cliente 4, AE [60,60] |
+| A · Cliente 4 após configurar a sessão | sessão inteiramente stock | cliente 4, AE stock |
+| A · AE e mínimo Samsung em 60 FPS | cliente 4, AE [60,60], mínimo privado 60 | cliente 4, AE [60,60], mínimo privado 60 |
+
+Os três braços mantêm modo 3. O braço com mínimo Samsung exige uma faixa privada original [15,60] ou [60,60] no request efetivo. Preserva o máximo e a string privada `recording-fps`. Os braços fixos verificam a faixa anunciada no dispositivo e mantêm AE/AWB automáticos. O ajuste usa a cópia dos requests stock e não escreve ISO, exposição, duração de frame, cor ou opções VDIS. Cliente 4 somente nos lotes testa se a seleção cromática pode ser posterior. Como cliente é chave de sessão Samsung, o HAL ainda pode mudar o modo de leitura por causa do primeiro lote, manter o cliente latched em 0 ou reescrever a solicitação.
+
+O DEX declara `rangeSensorMode` e `cameraClientHint` sem guardar as chaves de request em campos usados nesse fluxo. `adaptivePixelMode` e `streamType` têm declarações e usos, mas a inspeção não identificou valores que selecionem comprovadamente o modo de leitura UHD60 frontal com cliente 4. O diagnóstico passa a observar os índices de sensor, modo de pixel, binning, alvo/limites privados de FPS e troca dinâmica se forem publicados pelo HAL. As chaves de leitura pura são observadas como evidência. Elas não são gravadas.
+
+### Cromática adicional e teste físico
+
+A curva tonal pública nos dez resultados do R3 é idêntica. Algumas matrizes AWB coincidem entre A e B mesmo com níveis pretos diferentes. A curva privada varia dentro da mesma sessão e aparece em cinco dos dez resultados. `colorSpaceMode=0`, `liveHdrMode=2` e `liveHdrLevel=0` também coincidem em A e B. Isso deixa as diferenças de processamento privado como hipótese para os meios-tons e a cromática residual. Falta uma captura pareada A/A+B na mesma cena com matriz, curva privada e sinal de leitura para isolar o componente adicional sem mudar o modo 3.
+
+1. Faça Original, A antigo e **A · AE fixo em 60 FPS** na mesma luz forte. Repita Original e A fixo em luz mais baixa, sem mover o enquadramento. O teste deve manter UHD60 SDR HEVC e incluir rosto, objeto neutro e movimento. Use `bash collect-camera-audit.sh front-video client_fixed` para a dupla Original e A fixo. Forçar a parada entre perfis mantém a condição de partida comparável.
+2. Se A fixo continuar a ~33 ms, teste **A · AE e mínimo Samsung em 60 FPS** (`client_sync`) para separar a faixa pública do mínimo proprietário. Teste também **A · Cliente 4 após configurar a sessão** (`client_repeat`) para separar o parâmetro inicial dos lotes. Confirme o cliente na sessão e nos lotes pelo log, depois confira os resultados Core2.
+3. Só considere UHD60 recuperado quando o sensor e o arquivo tiverem cadência próxima de 16,67 ms com frames distintos em movimento, HEVC e bitrate correspondente ao original. Compare margem VDIS/operação e tremor/recorte visual. Se [60,60] aparece no resultado mas a captura fica a 33 ms mesmo em luz forte, isso enfraquece a hipótese de AE livre e aponta para restrição interna ao caminho de captura, sem identificar por si o nó limitante. Se cair a 16,67 ms mas escurecer, registre o compromisso de exposição. Se recuperar a cadência, compare pele, lábios e meios-tons na prévia e nos clipes com um Snapchat e A+B pareados. Desative o perfil e force a parada para reverter.
