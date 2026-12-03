@@ -1,5 +1,6 @@
 package com.igorcv88.samsungcameraenhancer;
 
+import android.annotation.TargetApi;
 import android.app.Application;
 import android.content.Context;
 import android.hardware.camera2.CameraCaptureSession;
@@ -220,6 +221,7 @@ final class FrontVideoExperiment {
         };
     }
 
+    @TargetApi(33) // Installation is limited to the audited SDK 37 firmware.
     private boolean eligible(Object coreDevice, CaptureRequest.Builder builder)
             throws ReflectiveOperationException {
         if (!(session.get(coreDevice) instanceof CameraCaptureSession cameraSession)

@@ -1,5 +1,6 @@
 package com.igorcv88.samsungcameraenhancer;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -19,36 +20,40 @@ public final class MainActivity extends Activity {
         int padding = (int) (24 * getResources().getDisplayMetrics().density);
         content.setPadding(padding, padding, padding, padding);
         TextView title = new TextView(this);
-        title.setText("SamsungCameraEnhancer\n" + FrontVideoPolicy.VERSION);
+        title.setText(getString(R.string.front_video_title, FrontVideoPolicy.VERSION));
         title.setTextSize(20);
         content.addView(title);
 
         CheckBox experiment = new CheckBox(this);
-        experiment.setText("Processamento adaptativo de iluminação no vídeo frontal (experimental)");
+        experiment.setText(R.string.front_video_option);
         content.addView(experiment);
         TextView instructions = new TextView(this);
-        instructions.setText("Exige LSPosed com preferências compartilhadas. Ative o módulo no escopo "
-                + "da Câmera Samsung. Sempre force a parada da Câmera após mudar a opção. "
-                + "No S25 Ultra DZIF, teste no modo Vídeo frontal SDR. "
-                + "A opção começa desligada. Os logs de diagnóstico ficam no aparelho.");
+        instructions.setText(R.string.front_video_instructions);
         content.addView(instructions);
 
         try {
-            @SuppressWarnings("deprecation")
-            SharedPreferences prefs = getSharedPreferences(FrontVideoPolicy.PREFS, Context.MODE_WORLD_READABLE);
+            SharedPreferences prefs = experimentPreferences();
             experiment.setChecked(prefs.getBoolean(FrontVideoPolicy.ENABLED, false));
             experiment.setOnClickListener(view -> {
                 if (prefs.edit().putBoolean(FrontVideoPolicy.ENABLED, experiment.isChecked()).commit()) {
-                    Toast.makeText(this, "Force a parada da Câmera Samsung para aplicar.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, R.string.front_video_restart, Toast.LENGTH_SHORT).show();
                 } else {
                     experiment.setChecked(prefs.getBoolean(FrontVideoPolicy.ENABLED, false));
-                    Toast.makeText(this, "Não foi possível salvar a opção.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, R.string.front_video_save_failed, Toast.LENGTH_SHORT).show();
                 }
             });
         } catch (SecurityException e) {
             experiment.setEnabled(false);
+            instructions.setText(R.string.front_video_preferences_unavailable);
         }
         scroll.addView(content);
         setContentView(scroll);
+    }
+
+    // LSPosed shares this file with the scoped camera process. It contains a single boolean.
+    @SuppressWarnings("deprecation")
+    @SuppressLint("WorldReadableFiles")
+    private SharedPreferences experimentPreferences() {
+        return getSharedPreferences(FrontVideoPolicy.PREFS, Context.MODE_WORLD_READABLE);
     }
 }
