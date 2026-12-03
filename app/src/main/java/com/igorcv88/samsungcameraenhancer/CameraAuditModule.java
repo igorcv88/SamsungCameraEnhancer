@@ -55,6 +55,8 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
         final AuditPolicy.Sampler built = new AuditPolicy.Sampler(2000, 100);
         final AuditPolicy.Sampler submitted = new AuditPolicy.Sampler(2000, 100);
         final AuditPolicy.Sampler result = new AuditPolicy.Sampler(2000, 100);
+        final AuditPolicy.Sampler corePreview = new AuditPolicy.Sampler(2000, 100);
+        final AuditPolicy.Sampler coreRecord = new AuditPolicy.Sampler(2000, 100);
         final AuditPolicy.Sampler events = new AuditPolicy.Sampler(0, 240);
         final Set<String> errors = ConcurrentHashMap.newKeySet();
 
@@ -163,7 +165,10 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
             try {
                 int n = XposedBridge.hookAllConstructors(TotalCaptureResult.class, after("total_result", p -> {
                     if (p.thisObject instanceof TotalCaptureResult r && result.take(SystemClock.elapsedRealtime())) {
-                        captureResult(r);
+                        captureResult("RESULT", r, "");
+                        CaptureRequest associated = r.getRequest();
+                        if (associated != null) request("RESULT_REQUEST", associated,
+                                "frame=" + r.getFrameNumber() + " sequence=" + r.getSequenceId());
                     }
                 })).size();
                 line("HOOK class=TotalCaptureResult method=constructors count=" + n);
@@ -200,6 +205,7 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
                 }
                 event("codec_configured", details.toString());
             }));
+            if ("com.sec.android.app.camera".equals(pkg)) core2Hooks();
             if ("com.snapchat.android".equals(pkg)) sdkHooks();
             line("READY");
         }
@@ -211,6 +217,30 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
             }
             return "camera=unknown";
         }
+        // Exact callbacks verified in the supplied Samsung Camera 17.0.00.43 classes2.dex.
+        // Independent of constructor interception: the recording callback proves which results
+        // reached Core2's recording pipeline and the request paired with each result.
+        void core2Hooks() {
+            String base = "com.samsung.android.camera.core2.device.";
+            for (String suffix : new String[]{"CamDevicePrevCaptureCallback", "CamDeviceRecCaptureCallback"}) {
+                Class<?> cls = optional(base + suffix, loader);
+                if (cls == null) continue;
+                boolean recording = suffix.equals("CamDeviceRecCaptureCallback");
+                AuditPolicy.Sampler sampler = recording ? coreRecord : corePreview;
+                String stage = recording ? "CORE2_RECORD" : "CORE2_PREVIEW";
+                hooks(cls, "onCaptureCompleted", before(stage, p -> {
+                    if (p.args.length != 3 || !(p.args[1] instanceof CaptureRequest request)
+                            || !(p.args[2] instanceof TotalCaptureResult r)
+                            || !sampler.take(SystemClock.elapsedRealtime())) return;
+                    String cam = p.args[0] instanceof android.hardware.camera2.CameraCaptureSession session
+                            ? cameraId(session.getDevice()) : "camera=unknown";
+                    captureResult(stage + "_RESULT", r, cam);
+                    request(stage + "_REQUEST", request, cam + " frame=" + r.getFrameNumber()
+                            + " sequence=" + r.getSequenceId());
+                }));
+            }
+        }
+
         void sdkHooks() {
             String base = "com.samsung.android.v4.sdk.camera.";
             String[] classes = {base + "SCamera",
@@ -246,7 +276,7 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
             long id = sequence.incrementAndGet();
             int count = 0;
             line("BEGIN id=" + id + " stage=" + stage + " elapsed_ms=" + SystemClock.elapsedRealtime()
-                    + " targets=" + request.getTargets().size() + " " + details);
+                    + " " + details);
             try {
                 for (CaptureRequest.Key<?> key : request.getKeys()) {
                     if (!AuditPolicy.allowedKey(key.getName())) continue;
@@ -255,16 +285,16 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
                 }
             } finally { line("END id=" + id + " keys=" + count); }
         }
-        void captureResult(TotalCaptureResult r) {
+        void captureResult(String stage, TotalCaptureResult r, String details) {
             long id = sequence.incrementAndGet();
             int count = 0;
-            line("BEGIN id=" + id + " stage=RESULT elapsed_ms=" + SystemClock.elapsedRealtime()
-                    + " frame=" + r.getFrameNumber() + " sequence=" + r.getSequenceId());
+            line("BEGIN id=" + id + " stage=" + stage + " elapsed_ms=" + SystemClock.elapsedRealtime()
+                    + " frame=" + r.getFrameNumber() + " sequence=" + r.getSequenceId() + " " + details);
             try {
                 for (CaptureResult.Key<?> key : r.getKeys()) {
                     if (!AuditPolicy.allowedKey(key.getName())) continue;
                     try { if (value(id, key.getName(), r.get(key))) count++; }
-                    catch (Throwable e) { failure("RESULT_" + key.getName(), e); }
+                    catch (Throwable e) { failure(stage + "_" + key.getName(), e); }
                 }
             } finally { line("END id=" + id + " keys=" + count); }
         }
