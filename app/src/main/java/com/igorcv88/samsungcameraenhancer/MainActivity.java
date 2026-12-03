@@ -5,11 +5,16 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
-import android.widget.CheckBox;
+import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.util.EnumMap;
+import java.util.Map;
 
 public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
@@ -24,33 +29,49 @@ public final class MainActivity extends Activity {
         title.setTextSize(20);
         content.addView(title);
 
-        CheckBox experiment = new CheckBox(this);
-        experiment.setText(R.string.front_video_option);
-        content.addView(experiment);
+        RadioGroup profiles = new RadioGroup(this);
+        Map<FrontVideoPolicy.Profile, RadioButton> buttons = new EnumMap<>(FrontVideoPolicy.Profile.class);
+        for (var profile : FrontVideoPolicy.Profile.values()) {
+            RadioButton button = new RadioButton(this);
+            button.setId(View.generateViewId());
+            button.setText(switch (profile) {
+                case STOCK -> R.string.profile_stock;
+                case CLIENT -> R.string.profile_client;
+                case MODE -> R.string.profile_mode;
+                case BOTH -> R.string.profile_both;
+            });
+            profiles.addView(button);
+            buttons.put(profile, button);
+        }
+        content.addView(profiles);
         TextView instructions = new TextView(this);
         instructions.setText(R.string.front_video_instructions);
         content.addView(instructions);
 
         try {
             SharedPreferences prefs = experimentPreferences();
-            experiment.setChecked(prefs.getBoolean(FrontVideoPolicy.ENABLED, false));
-            experiment.setOnClickListener(view -> {
-                if (prefs.edit().putBoolean(FrontVideoPolicy.ENABLED, experiment.isChecked()).commit()) {
+            profiles.check(buttons.get(savedProfile(prefs)).getId());
+            buttons.forEach((profile, button) -> button.setOnClickListener(view -> {
+                if (prefs.edit().putString(FrontVideoPolicy.PROFILE, profile.setting).commit()) {
                     Toast.makeText(this, R.string.front_video_restart, Toast.LENGTH_SHORT).show();
                 } else {
-                    experiment.setChecked(prefs.getBoolean(FrontVideoPolicy.ENABLED, false));
+                    profiles.check(buttons.get(savedProfile(prefs)).getId());
                     Toast.makeText(this, R.string.front_video_save_failed, Toast.LENGTH_SHORT).show();
                 }
-            });
+            }));
         } catch (SecurityException e) {
-            experiment.setEnabled(false);
+            buttons.values().forEach(button -> button.setEnabled(false));
             instructions.setText(R.string.front_video_preferences_unavailable);
         }
         scroll.addView(content);
         setContentView(scroll);
     }
 
-    // LSPosed shares this file with the scoped camera process. It contains a single boolean.
+    private FrontVideoPolicy.Profile savedProfile(SharedPreferences prefs) {
+        return FrontVideoPolicy.Profile.fromSetting(prefs.getString(FrontVideoPolicy.PROFILE, null));
+    }
+
+    // LSPosed shares this file with the scoped camera process. It contains the selected profile.
     @SuppressWarnings("deprecation")
     @SuppressLint("WorldReadableFiles")
     private SharedPreferences experimentPreferences() {

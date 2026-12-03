@@ -7,8 +7,8 @@ android {
         applicationId = "com.igorcv88.samsungcameraenhancer"
         minSdk = 30
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0-front-video"
+        versionCode = 3
+        versionName = "0.3.0-isp-profile"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

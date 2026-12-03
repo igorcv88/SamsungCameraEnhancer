@@ -1,6 +1,6 @@
 # SamsungCameraEnhancer
 
-Experimental LSPosed module for Samsung camera processing. The opt-in front video experiment is scoped to the audited Galaxy S25 Ultra build. See the [investigation and physical test protocol](docs/front-video-experiment.md).
+Experimental LSPosed module for Samsung camera processing. The opt-in ISP profile experiments are scoped to the audited Galaxy S25 Ultra build and cover front SDR video preview and recording. See the [investigation and physical test protocol](docs/front-video-experiment.md).
 
 ## Install and collect
 

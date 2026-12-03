@@ -45,12 +45,12 @@ jobs:
       - name: Verify signed APK
         run: |
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk SamsungCameraEnhancer-0.2.0-front-video-debug.apk
-          sha256sum SamsungCameraEnhancer-0.2.0-front-video-debug.apk > SHA256SUMS
+          cp app/build/outputs/apk/debug/app-debug.apk SamsungCameraEnhancer-0.3.0-isp-profile-debug.apk
+          sha256sum SamsungCameraEnhancer-0.3.0-isp-profile-debug.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: SamsungCameraEnhancer-front-video-debug
+          name: SamsungCameraEnhancer-isp-profile-debug
           path: |
-            SamsungCameraEnhancer-0.2.0-front-video-debug.apk
+            SamsungCameraEnhancer-0.3.0-isp-profile-debug.apk
             SHA256SUMS
           retention-days: 1

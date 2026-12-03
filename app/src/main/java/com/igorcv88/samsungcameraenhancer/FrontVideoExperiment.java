@@ -1,6 +1,5 @@
 package com.igorcv88.samsungcameraenhancer;
 
-import android.annotation.TargetApi;
 import android.app.Application;
 import android.content.Context;
 import android.hardware.camera2.CameraCaptureSession;
@@ -9,11 +8,12 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.DynamicRangeProfiles;
 import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.SessionConfiguration;
 import android.os.Build;
+import android.os.Handler;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.Pair;
-import android.util.Range;
 
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipFile;
+import java.util.concurrent.atomic.AtomicLong;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XSharedPreferences;
@@ -33,12 +34,9 @@ import de.robv.android.xposed.XposedHelpers;
 final class FrontVideoExperiment {
     private static final String CORE = "com.samsung.android.camera.core2.";
     private static final String TAG = "SCEAudit";
-    private static final String PRIOR_DEVICE = "sce_prior_recording_device";
-    private static final String PRIOR_SDR = "sce_prior_session_sdr";
-    private static final String SDR = "sce_front_video_sdr";
-    private static final String STOCK_REQUEST = "sce_stock_request";
-    private static final Object[] NO_ARGUMENTS = new Object[0];
-    private static final String CHANGED_SEQUENCE = "sce_changed_sequence";
+    private static final String PREVIOUS = "sce_prior_configuration";
+    private static final String GENERATION = "sce_isp_generation";
+    private static final String ATTEMPT = "sce_isp_attempt";
 
     static void installAfterAttach(ClassLoader loader) {
         try {
@@ -49,8 +47,10 @@ final class FrontVideoExperiment {
                             || !FrontVideoPolicy.PACKAGE.equals(context.getPackageName())) return;
                     try {
                         var preferences = new XSharedPreferences(FrontVideoPolicy.MODULE, FrontVideoPolicy.PREFS);
-                        if (!preferences.getBoolean(FrontVideoPolicy.ENABLED, false)) {
-                            log("disabled_or_preference_unavailable");
+                        var profile = FrontVideoPolicy.Profile.fromSetting(
+                                preferences.getString(FrontVideoPolicy.PROFILE, null));
+                        if (profile == FrontVideoPolicy.Profile.STOCK) {
+                            log("stock_or_preference_unavailable");
                             return;
                         }
                         long version = context.getPackageManager()
@@ -60,8 +60,8 @@ final class FrontVideoExperiment {
                             log("unsupported_build");
                             return;
                         }
-                        new FrontVideoExperiment(loader).install();
-                        log("armed");
+                        new FrontVideoExperiment(loader, profile).install();
+                        log("armed profile=" + profile.setting);
                     } catch (Exception | LinkageError e) {
                         log("unavailable error=" + e.getClass().getSimpleName());
                     }
@@ -72,186 +72,298 @@ final class FrontVideoExperiment {
         }
     }
 
-    private final ThreadLocal<XC_MethodHook.MethodHookParam> recording = new ThreadLocal<>();
-    private final ThreadLocal<Boolean> creatingSdrSession = new ThreadLocal<>();
-    private final AuditPolicy.Sampler sequenceLogs = new AuditPolicy.Sampler(0, 32);
-    private final AuditPolicy.Sampler errors = new AuditPolicy.Sampler(0, 8);
-    private volatile boolean disabledAfterRestoreFailure;
-    private final Method start, build, capability, facing, configure, configured;
-    private final Constructor<?> sessionCallback;
-    private final Field session, outputs, recordBuilders, sessionParameters, parameterString;
-    private final CaptureRequest.Key<Integer> light, client, mode;
+    private final FrontVideoPolicy.Profile profile;
+    private final ThreadLocal<Configuration> configuring = new ThreadLocal<>();
+    private final AtomicLong generations = new AtomicLong();
+    private final AuditPolicy.Sampler logs = new AuditPolicy.Sampler(0, 48);
+    private final AuditPolicy.Sampler errors = new AuditPolicy.Sampler(0, 12);
+    private final Method configure, applyParameters, createSession, configured, repeatingBurst;
+    private final Method capability, facing, setMetadata;
+    private final Field frameworkDevice, previewBuilders, outputs, parameterString, logicalMetadata;
+    private final Constructor<?> copyRequest, cameraParameters;
+    private final CaptureRequest.Key<Integer> client, mode;
+    private final Class<?> coreSessionCallback, previewCallback, recordCallback;
 
-    private FrontVideoExperiment(ClassLoader loader) throws ReflectiveOperationException {
+    private static final class Configuration {
+        final Object core;
+        final CameraDevice device;
+        final long generation;
+        final boolean eligible;
+        boolean prepared;
+        Object stockParameters;
+        Object experimentalParameters;
+
+        Configuration(Object core, CameraDevice device, long generation, boolean eligible) {
+            this.core = core;
+            this.device = device;
+            this.generation = generation;
+            this.eligible = eligible;
+        }
+    }
+
+    private FrontVideoExperiment(ClassLoader loader, FrontVideoPolicy.Profile profile)
+            throws ReflectiveOperationException {
+        this.profile = profile;
         Class<?> device = Class.forName(CORE + "device.CamDeviceImpl", false, loader);
         Class<?> base = Class.forName(CORE + "CamDevice", false, loader);
         Class<?> caps = Class.forName(CORE + "CamCapability", false, loader);
-        Class<?> count = Class.forName(CORE + "CamDeviceRepeatingRequestCnt", false, loader);
-        Class<?> callback = Class.forName(CORE + "CamDevice$RecordStateCallback", false, loader);
         Class<?> keys = Class.forName(CORE + "local.vendorkey.SemCaptureRequest", false, loader);
         Class<?> config = Class.forName(CORE + "container.SessionConfig", false, loader);
         Class<?> params = Class.forName(CORE + "local.parameter.SemCameraParameter", false, loader);
         Class<?> sessionMode = Class.forName(CORE + "CamDevice$SessionMode", false, loader);
-        Class<?> clientCallback = Class.forName(CORE + "CamDevice$SessionStateCallback", false, loader);
-        Class<?> coreCallback = Class.forName(device.getName() + "$CaptureSessionStateCallback", false, loader);
+        coreSessionCallback = Class.forName(device.getName() + "$CaptureSessionStateCallback", false, loader);
+        previewCallback = Class.forName(CORE + "device.CamDevicePrevCaptureCallback", false, loader);
+        recordCallback = Class.forName(CORE + "device.CamDeviceRecCaptureCallback", false, loader);
+        Class<?> impl = Class.forName("android.hardware.camera2.impl.CameraDeviceImpl");
+        Class<?> sessionImpl = Class.forName("android.hardware.camera2.impl.CameraCaptureSessionImpl");
+        Class<?> metadata = Class.forName("android.hardware.camera2.impl.CameraMetadataNative");
+
         configure = method(device, "X", void.class, config, sessionMode);
-        sessionCallback = coreCallback.getDeclaredConstructor(device, clientCallback);
-        configured = method(coreCallback, "onConfigured", void.class, CameraCaptureSession.class);
-        sessionParameters = field(config, "l", params);
-        parameterString = field(params, "a", String.class);
-        start = method(device, "z0", int.class, count, callback, boolean.class);
-        build = method(CaptureRequest.Builder.class, "build", CaptureRequest.class);
+        applyParameters = method(device, "u0", void.class, params);
+        createSession = method(impl, "createCaptureSession", void.class, SessionConfiguration.class);
+        configured = method(coreSessionCallback, "onConfigured", void.class, CameraCaptureSession.class);
+        repeatingBurst = method(sessionImpl, "setRepeatingBurst", int.class, List.class,
+                CameraCaptureSession.CaptureCallback.class, Handler.class);
         capability = method(device, "j", caps);
         facing = method(caps, "d", Integer.class);
-        session = field(device, "K", CameraCaptureSession.class);
-        outputs = field(base, "c", java.util.ArrayList.class);
-        recordBuilders = field(device, "H", Map.class);
-        light = key(keys, "M", FrontVideoPolicy.LIGHT);
-        client = key(keys, "l", "samsung.android.control.cameraClient");
-        mode = key(keys, "j0", "samsung.android.control.shootingMode");
+        setMetadata = method(metadata, "set", void.class, CaptureRequest.Key.class, Object.class);
+        frameworkDevice = field(device, "I", CameraDevice.class);
+        previewBuilders = field(device, "F", Map.class);
+        outputs = field(base, "c", ArrayList.class);
+        parameterString = field(params, "a", String.class);
+        logicalMetadata = field(CaptureRequest.class, "mLogicalCameraSettings", metadata);
+        copyRequest = CaptureRequest.class.getDeclaredConstructor(CaptureRequest.class);
+        copyRequest.setAccessible(true);
+        cameraParameters = params.getDeclaredConstructor(String.class);
+        cameraParameters.setAccessible(true);
+        client = key(keys, "l", FrontVideoPolicy.CLIENT);
+        mode = key(keys, "j0", FrontVideoPolicy.MODE);
     }
 
     private void install() {
         List<XC_MethodHook.Unhook> hooks = new ArrayList<>();
         try {
-            installSessionHooks(hooks);
-            hooks.add(XposedBridge.hookMethod(build, builderHook()));
-            hooks.add(XposedBridge.hookMethod(start, recordingHook()));
+            hooks.add(XposedBridge.hookMethod(configure, configureHook()));
+            hooks.add(XposedBridge.hookMethod(applyParameters, parametersHook()));
+            hooks.add(XposedBridge.hookMethod(createSession, sessionHook()));
+            hooks.add(XposedBridge.hookMethod(configured, configuredHook()));
+            hooks.add(XposedBridge.hookMethod(repeatingBurst, repeatingHook()));
         } catch (RuntimeException | LinkageError e) {
             for (var hook : hooks) hook.unhook();
             throw e;
         }
     }
 
-    private void installSessionHooks(List<XC_MethodHook.Unhook> hooks) {
-        hooks.add(XposedBridge.hookMethod(configure, new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam p) {
-                p.setObjectExtra(PRIOR_SDR, creatingSdrSession.get());
-                creatingSdrSession.remove();
-                try {
-                    XposedHelpers.removeAdditionalInstanceField(p.thisObject, SDR);
-                    Object params = sessionParameters.get(p.args[0]);
-                    if (params != null && FrontVideoPolicy.isSdr((String) parameterString.get(params))) {
-                        creatingSdrSession.set(true);
-                    }
-                } catch (Exception | LinkageError e) {
-                    failure("session_parameters_unavailable", e);
-                }
-            }
-
-            @Override protected void afterHookedMethod(MethodHookParam p) {
-                if (p.getObjectExtra(PRIOR_SDR) == null) creatingSdrSession.remove();
-                else creatingSdrSession.set(true);
-            }
-        }));
-        hooks.add(XposedBridge.hookMethod(sessionCallback, new XC_MethodHook() {
-            @Override protected void afterHookedMethod(MethodHookParam p) {
-                // Core2 has swapped its builder maps under the device lock at this point.
-                // Invalidate the previous session even if callbacks arrive out of order.
-                if (p.hasThrowable()) return;
-                Object device = p.args[0];
-                XposedHelpers.removeAdditionalInstanceField(device, SDR);
-                if (Boolean.TRUE.equals(creatingSdrSession.get())) {
-                    Object configuration = new Object();
-                    XposedHelpers.setAdditionalInstanceField(device, SDR, configuration);
-                    XposedHelpers.setAdditionalInstanceField(p.thisObject, SDR, configuration);
-                }
-            }
-        }));
-        hooks.add(XposedBridge.hookMethod(configured, new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam p) {
-                Object configuration = XposedHelpers.getAdditionalInstanceField(p.thisObject, SDR);
-                if (p.args[0] != null && configuration != null) {
-                    XposedHelpers.setAdditionalInstanceField(p.args[0], SDR, configuration);
-                }
-            }
-        }));
-    }
-
-    private XC_MethodHook builderHook() {
-        return new XC_MethodHook(XC_MethodHook.PRIORITY_LOWEST) {
-            @Override protected void beforeHookedMethod(MethodHookParam p) {
-                var scope = recording.get();
-                if (scope == null || disabledAfterRestoreFailure) return;
-                var builder = (CaptureRequest.Builder) p.thisObject;
-                try {
-                    if (!eligible(scope.thisObject, builder)) return;
-                    CaptureRequest stock = (CaptureRequest) XposedBridge.invokeOriginalMethod(
-                            build, builder, NO_ARGUMENTS);
-                    p.setObjectExtra(STOCK_REQUEST, stock);
-                    builder.set(light, 1);
-                } catch (Exception | LinkageError e) {
-                    failure("request_skipped", e);
-                }
-            }
-
-            @Override protected void afterHookedMethod(MethodHookParam p) {
-                if (!(p.getObjectExtra(STOCK_REQUEST) instanceof CaptureRequest stock)) return;
-                try {
-                    ((CaptureRequest.Builder) p.thisObject).set(light, 0);
-                } catch (RuntimeException | LinkageError e) {
-                    disabledAfterRestoreFailure = true;
-                    p.setResult(stock);
-                    failure("builder_restore_failed_restart_required", e);
-                    return;
-                }
-                if (p.hasThrowable()) {
-                    failure("build_failed_using_stock", p.getThrowable());
-                    p.setResult(stock);
-                } else if (p.getResult() instanceof CaptureRequest request
-                        && Integer.valueOf(1).equals(request.get(light))) {
-                    var scope = recording.get();
-                    if (scope != null) scope.setObjectExtra(CHANGED_SEQUENCE, Boolean.TRUE);
-                }
-            }
-        };
-    }
-
-    private XC_MethodHook recordingHook() {
+    private XC_MethodHook configureHook() {
         return new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
-                p.setObjectExtra(PRIOR_DEVICE, recording.get());
-                recording.remove();
-                if (Boolean.FALSE.equals(p.args[2])) recording.set(p);
+                p.setObjectExtra(PREVIOUS, configuring.get());
+                configuring.remove();
+                try {
+                    if (!(frameworkDevice.get(p.thisObject) instanceof CameraDevice device)
+                            || !"1".equals(device.getId())) return;
+                    XposedHelpers.removeAdditionalInstanceField(device, GENERATION);
+                    boolean eligible = p.args[1] instanceof Enum<?> sessionMode
+                            && "DEFAULT".equals(sessionMode.name())
+                            && Integer.valueOf(CameraCharacteristics.LENS_FACING_FRONT)
+                                .equals(facing.invoke(capability.invoke(p.thisObject)));
+                    configuring.set(new Configuration(p.thisObject, device, generations.incrementAndGet(), eligible));
+                } catch (Exception | LinkageError e) {
+                    failure("core_config_unavailable", e);
+                }
             }
 
             @Override protected void afterHookedMethod(MethodHookParam p) {
-                var previous = (MethodHookParam) p.getObjectExtra(PRIOR_DEVICE);
-                if (previous == null) recording.remove();
-                else recording.set(previous);
-                if (p.getObjectExtra(CHANGED_SEQUENCE) != null
-                        && sequenceLogs.take(SystemClock.elapsedRealtime())) {
-                    log(p.hasThrowable()
-                            ? "submit_failed camera=1 light_requested=1"
-                            : "submitted camera=1 sequence=" + p.getResult() + " light_requested=1");
+                var current = configuring.get();
+                if (current != null && p.hasThrowable()) invalidate(current);
+                if (p.getObjectExtra(PREVIOUS) instanceof Configuration previous) configuring.set(previous);
+                else configuring.remove();
+            }
+        };
+    }
+
+    private XC_MethodHook parametersHook() {
+        return new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                var config = configuring.get();
+                if (config == null || p.thisObject != config.core) return;
+                // X holds the Core2 device lock and has installed the new builder maps and outputs.
+                XposedHelpers.removeAdditionalInstanceField(config.device, GENERATION);
+                try {
+                    if (!config.eligible || p.args[0] == null || !logicalSdrOutputs(config.core)) return;
+                    String stock = (String) parameterString.get(p.args[0]);
+                    String parameters = FrontVideoPolicy.cameraParametersFor(profile, stock);
+                    if (parameters == null || !(previewBuilders.get(config.core) instanceof Map<?, ?> builders)
+                            || !(builders.get(new Pair<>(config.device.getId(), null))
+                                instanceof CaptureRequest.Builder preview)) return;
+                    if (!FrontVideoPolicy.isStockVideoRequest(preview.get(CaptureRequest.CONTROL_CAPTURE_INTENT),
+                            preview.get(client), preview.get(mode))) {
+                        event("skipped_template", config.generation);
+                        return;
+                    }
+                    if (profile.mode != 3) {
+                        config.experimentalParameters = cameraParameters.newInstance(parameters);
+                        config.stockParameters = p.args[0];
+                        // X builds the Camera2 template after u0. Defer the vendor write to just
+                        // before createCaptureSession, still under the same Core2 device lock.
+                        p.setResult(null);
+                    }
+                    config.prepared = true;
+                } catch (Exception | LinkageError e) {
+                    failure("profile_preparation_skipped", e);
                 }
             }
         };
     }
 
-    @TargetApi(33) // Installation is limited to the audited SDK 37 firmware.
-    private boolean eligible(Object coreDevice, CaptureRequest.Builder builder)
-            throws ReflectiveOperationException {
-        if (!(session.get(coreDevice) instanceof CameraCaptureSession cameraSession)) return false;
-        Object configuration = XposedHelpers.getAdditionalInstanceField(coreDevice, SDR);
-        if (configuration == null
-                || configuration != XposedHelpers.getAdditionalInstanceField(cameraSession, SDR)) return false;
-        CameraDevice device = cameraSession.getDevice();
-        if (device == null || !"1".equals(device.getId())) return false;
-        if (!(recordBuilders.get(coreDevice) instanceof Map<?, ?> builders)
-                || builders.get(new Pair<String, Object>(device.getId(), null)) != builder) return false;
-        if (!(outputs.get(coreDevice) instanceof List<?> configured) || configured.isEmpty()) return false;
+    private XC_MethodHook sessionHook() {
+        return new XC_MethodHook(XC_MethodHook.PRIORITY_LOWEST) {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                var config = configuring.get();
+                if (config == null || p.thisObject != config.device || !config.prepared) return;
+                if (!(p.args[0] instanceof SessionConfiguration session)
+                        || session.getSessionType() != SessionConfiguration.SESSION_REGULAR
+                        || !coreSessionCallback.isInstance(session.getStateCallback())) {
+                    restoreVendorParameters(config);
+                    return;
+                }
+                CaptureRequest stock = session.getSessionParameters();
+                try {
+                    CaptureRequest candidate = changeRequest(stock);
+                    if (candidate == null) {
+                        restoreVendorParameters(config);
+                        event("skipped_session_template_changed", config.generation);
+                        return;
+                    }
+                    if (config.experimentalParameters != null) {
+                        XposedBridge.invokeOriginalMethod(applyParameters, config.core,
+                                new Object[]{config.experimentalParameters});
+                        event("vendor_mode_requested=1", config.generation);
+                    }
+                    session.setSessionParameters(candidate);
+                    XposedHelpers.setAdditionalInstanceField(config.device, GENERATION, config.generation);
+                    XposedHelpers.setAdditionalInstanceField(session.getStateCallback(), GENERATION, config.generation);
+                    p.setObjectExtra(ATTEMPT, config);
+                    event("session_requested client=" + profile.client + " mode=" + profile.mode, config.generation);
+                } catch (Exception | LinkageError e) {
+                    session.setSessionParameters(stock);
+                    invalidate(config);
+                    restoreVendorParameters(config);
+                    failure("session_configuration_skipped", e);
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.hasThrowable() && p.getObjectExtra(ATTEMPT) instanceof Configuration config) {
+                    invalidate(config);
+                    event("session_dispatch_failed_restart_required", config.generation);
+                }
+            }
+        };
+    }
+
+    private XC_MethodHook configuredHook() {
+        return new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (!(p.args[0] instanceof CameraCaptureSession session)) return;
+                Object generation = XposedHelpers.getAdditionalInstanceField(p.thisObject, GENERATION);
+                if (generation instanceof Long id
+                        && generation.equals(XposedHelpers.getAdditionalInstanceField(session.getDevice(), GENERATION))) {
+                    XposedHelpers.setAdditionalInstanceField(session, GENERATION, id);
+                    event("session_configured", id);
+                }
+            }
+        };
+    }
+
+    private XC_MethodHook repeatingHook() {
+        return new XC_MethodHook(XC_MethodHook.PRIORITY_LOWEST) {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (!(p.thisObject instanceof CameraCaptureSession session)
+                        || !(p.args[0] instanceof List<?> requests) || requests.isEmpty()
+                        || (!previewCallback.isInstance(p.args[1]) && !recordCallback.isInstance(p.args[1]))) return;
+                Object marker = XposedHelpers.getAdditionalInstanceField(session, GENERATION);
+                if (!(marker instanceof Long id)
+                        || !marker.equals(XposedHelpers.getAdditionalInstanceField(session.getDevice(), GENERATION))) return;
+                String stage = recordCallback.isInstance(p.args[1]) ? "record" : "preview";
+                try {
+                    var copies = new ArrayList<CaptureRequest>(requests.size());
+                    for (Object item : requests) {
+                        if (!(item instanceof CaptureRequest request)) return;
+                        CaptureRequest changed = changeRequest(request);
+                        if (changed == null) {
+                            event("skipped_repeating_stock_signature stage=" + stage, id);
+                            return;
+                        }
+                        copies.add(changed);
+                    }
+                    p.args[0] = copies;
+                    p.setObjectExtra(ATTEMPT, id);
+                } catch (Exception | LinkageError e) {
+                    event("burst_copies_discarded stage=" + stage + " error=" + e.getClass().getSimpleName(), id);
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (!(p.getObjectExtra(ATTEMPT) instanceof Long id)) return;
+                String stage = recordCallback.isInstance(p.args[1]) ? "record" : "preview";
+                if (p.hasThrowable()) {
+                    event("burst_dispatch_failed stage=" + stage, id);
+                } else {
+                    event("burst_submitted stage=" + stage + " sequence=" + p.getResult()
+                            + " client=" + profile.client + " mode=" + profile.mode, id);
+                }
+            }
+        };
+    }
+
+    private CaptureRequest changeRequest(CaptureRequest stock) throws ReflectiveOperationException {
+        if (stock == null || stock.isReprocess()
+                || !FrontVideoPolicy.isStockVideoRequest(stock.get(CaptureRequest.CONTROL_CAPTURE_INTENT),
+                        stock.get(client), stock.get(mode))) return null;
+        // The platform copy constructor duplicates native settings and preserves targets and tags.
+        // Mutate the disposable copy only. If either write fails the original remains usable.
+        CaptureRequest copy = (CaptureRequest) copyRequest.newInstance(stock);
+        Object settings = logicalMetadata.get(copy);
+        if (settings == null || settings == logicalMetadata.get(stock)) throw new IllegalStateException();
+        if (profile.client != 0) setMetadata.invoke(settings, client, profile.client);
+        if (profile.mode != 3) setMetadata.invoke(settings, mode, profile.mode);
+        if (!Integer.valueOf(profile.client).equals(copy.get(client))
+                || !Integer.valueOf(profile.mode).equals(copy.get(mode))) throw new IllegalStateException();
+        return copy;
+    }
+
+    private boolean logicalSdrOutputs(Object core) throws ReflectiveOperationException {
+        if (!(outputs.get(core) instanceof List<?> configured) || configured.isEmpty()
+                || Build.VERSION.SDK_INT < 33) return false;
         for (Object item : configured) {
             if (!(item instanceof Pair<?, ?> pair) || pair.second != null
                     || !(pair.first instanceof OutputConfiguration output)
                     || output.getDynamicRangeProfile() != DynamicRangeProfiles.STANDARD) return false;
         }
-        Range<Integer> fps = builder.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
-        return fps != null && FrontVideoPolicy.eligible(device.getId(),
-                Integer.valueOf(CameraCharacteristics.LENS_FACING_FRONT)
-                        .equals(facing.invoke(capability.invoke(coreDevice))),
-                true, builder.get(CaptureRequest.CONTROL_CAPTURE_INTENT),
-                builder.get(client), builder.get(mode), builder.get(light), fps.getLower(), fps.getUpper());
+        return true;
+    }
+
+    private void restoreVendorParameters(Configuration config) {
+        if (config.stockParameters == null) return;
+        try {
+            XposedBridge.invokeOriginalMethod(applyParameters, config.core,
+                    new Object[]{config.stockParameters});
+            config.stockParameters = null;
+        } catch (Exception | LinkageError e) {
+            failure("vendor_restore_failed_restart_required", e);
+        }
+    }
+
+    private void invalidate(Configuration config) {
+        if (Long.valueOf(config.generation).equals(
+                XposedHelpers.getAdditionalInstanceField(config.device, GENERATION))) {
+            XposedHelpers.removeAdditionalInstanceField(config.device, GENERATION);
+        }
+    }
+
+    private void event(String text, long generation) {
+        if (logs.take(SystemClock.elapsedRealtime())) log(text + " profile=" + profile.setting + " gen=" + generation);
     }
 
     private void failure(String stage, Throwable e) {

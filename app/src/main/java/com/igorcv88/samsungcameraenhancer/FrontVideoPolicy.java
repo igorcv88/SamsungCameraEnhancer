@@ -1,13 +1,37 @@
 package com.igorcv88.samsungcameraenhancer;
 
-/** Signature of the stock front video requests observed on DZIF. */
 final class FrontVideoPolicy {
     static final String PACKAGE = "com.sec.android.app.camera";
     static final String MODULE = "com.igorcv88.samsungcameraenhancer";
     static final String PREFS = "front_video";
-    static final String ENABLED = "light_condition";
-    static final String VERSION = "0.2.0-front-video";
-    static final String LIGHT = "samsung.android.control.lightConditionEnableMode";
+    static final String PROFILE = "isp_profile";
+    static final String VERSION = "0.3.0-isp-profile";
+    static final String CLIENT = "samsung.android.control.cameraClient";
+    static final String MODE = "samsung.android.control.shootingMode";
+
+    enum Profile {
+        STOCK("stock", 0, 3),
+        CLIENT("client", 4, 3),
+        MODE("mode", 0, 1),
+        BOTH("both", 4, 1);
+
+        final String setting;
+        final int client;
+        final int mode;
+
+        Profile(String setting, int client, int mode) {
+            this.setting = setting;
+            this.client = client;
+            this.mode = mode;
+        }
+
+        static Profile fromSetting(String setting) {
+            for (Profile profile : values()) {
+                if (profile.setting.equals(setting)) return profile;
+            }
+            return STOCK;
+        }
+    }
 
     static boolean supported(String model, int sdk, String display, String incremental, long appVersion, String dexHash) {
         return "SM-S938B".equals(model) && sdk == 37
@@ -17,26 +41,35 @@ final class FrontVideoPolicy {
                 && "49b82c37a7a17c6762cfb537b9a03be2143711313ea454edcef3f6c2e3530b8c".equals(dexHash);
     }
 
-    static boolean isSdr(String cameraParameters) {
+    static boolean isStockSdrVideo(String cameraParameters) {
         if (cameraParameters == null) return false;
         boolean sdr = false;
+        boolean video = false;
         for (String parameter : cameraParameters.split(";")) {
-            if (!parameter.startsWith("recording_dr_mode=")) continue;
-            if (sdr || !parameter.equals("recording_dr_mode=sdr")) return false;
-            sdr = true;
+            if (parameter.startsWith("recording_dr_mode=")) {
+                if (sdr || !parameter.equals("recording_dr_mode=sdr")) return false;
+                sdr = true;
+            } else if (parameter.startsWith("shootingmode=")) {
+                if (video || !parameter.equals("shootingmode=3")) return false;
+                video = true;
+            }
         }
-        return sdr;
+        return sdr && video;
     }
 
-    static boolean eligible(String cameraId, boolean front, boolean regularSdr,
-                            Integer intent, Integer client, Integer mode, Integer light,
-                            int lowerFps, int upperFps) {
-        return "1".equals(cameraId) && front && regularSdr
-                && Integer.valueOf(3).equals(intent)
-                && Integer.valueOf(0).equals(client)
-                && Integer.valueOf(3).equals(mode)
-                && Integer.valueOf(0).equals(light)
-                && lowerFps == 15 && (upperFps == 30 || upperFps == 60);
+    static String cameraParametersFor(Profile profile, String stock) {
+        if (!isStockSdrVideo(stock)) return null;
+        if (profile.mode == 3) return stock;
+        String[] parameters = stock.split(";", -1);
+        for (int index = 0; index < parameters.length; index++) {
+            if (parameters[index].equals("shootingmode=3")) parameters[index] = "shootingmode=1";
+        }
+        return String.join(";", parameters);
+    }
+
+    static boolean isStockVideoRequest(Integer intent, Integer client, Integer mode) {
+        return (Integer.valueOf(1).equals(intent) || Integer.valueOf(3).equals(intent))
+                && Integer.valueOf(0).equals(client) && Integer.valueOf(3).equals(mode);
     }
 
     private FrontVideoPolicy() {}

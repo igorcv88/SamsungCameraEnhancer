@@ -22,10 +22,15 @@ test_camera() {
 }
 case "${1:-audit}" in
     front-video)
-        test_camera FHD30_OFF com.sec.android.app.camera "Disable the experiment in SamsungCameraEnhancer. Samsung front FHD30 SDR."
-        test_camera UHD60_OFF com.sec.android.app.camera "Keep the experiment disabled. Samsung front UHD60 SDR HEVC."
-        test_camera FHD30_ON com.sec.android.app.camera "Enable the experiment in SamsungCameraEnhancer. Samsung front FHD30 SDR."
-        test_camera UHD60_ON com.sec.android.app.camera "Keep the experiment enabled. Samsung front UHD60 SDR HEVC."
+        variant="${2:-client}"
+        case "$variant" in
+            client) profile="A · Cliente ISP 4" ;;
+            mode) profile="B · Modo ISP 1" ;;
+            both) profile="A + B · Cliente 4 e modo 1" ;;
+            *) echo "Choose client, mode or both." >&2; exit 2 ;;
+        esac
+        test_camera UHD60_STOCK com.sec.android.app.camera "Select Original Samsung in SamsungCameraEnhancer. Record front UHD60 SDR HEVC."
+        test_camera "UHD60_${variant}" com.sec.android.app.camera "Select $profile in SamsungCameraEnhancer. Repeat front UHD60 SDR HEVC."
         ;;
     audit)
         test_camera SAMSUNG_FHD30 com.sec.android.app.camera "Samsung: FHD30 SDR"
@@ -34,7 +39,7 @@ case "${1:-audit}" in
         test_camera SAMSUNG_UHD60 com.sec.android.app.camera "Samsung: UHD60 SDR"
         ;;
     *)
-        echo "Usage: $0 [audit|front-video]" >&2
+        echo "Usage: $0 [audit|front-video [client|mode|both]]" >&2
         exit 2
         ;;
 esac
