@@ -129,6 +129,7 @@ final class FrontVideoExperiment {
                 p.setObjectExtra(PRIOR_SDR, creatingSdrSession.get());
                 creatingSdrSession.remove();
                 try {
+                    XposedHelpers.removeAdditionalInstanceField(p.thisObject, SDR);
                     Object params = sessionParameters.get(p.args[0]);
                     if (params != null && FrontVideoPolicy.isSdr((String) parameterString.get(params))) {
                         creatingSdrSession.set(true);
@@ -145,16 +146,23 @@ final class FrontVideoExperiment {
         }));
         hooks.add(XposedBridge.hookMethod(sessionCallback, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
-                if (!p.hasThrowable() && Boolean.TRUE.equals(creatingSdrSession.get())) {
-                    XposedHelpers.setAdditionalInstanceField(p.thisObject, SDR, true);
+                // Core2 has swapped its builder maps under the device lock at this point.
+                // Invalidate the previous session even if callbacks arrive out of order.
+                if (p.hasThrowable()) return;
+                Object device = p.args[0];
+                XposedHelpers.removeAdditionalInstanceField(device, SDR);
+                if (Boolean.TRUE.equals(creatingSdrSession.get())) {
+                    Object configuration = new Object();
+                    XposedHelpers.setAdditionalInstanceField(device, SDR, configuration);
+                    XposedHelpers.setAdditionalInstanceField(p.thisObject, SDR, configuration);
                 }
             }
         }));
         hooks.add(XposedBridge.hookMethod(configured, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
-                if (p.args[0] != null
-                        && Boolean.TRUE.equals(XposedHelpers.getAdditionalInstanceField(p.thisObject, SDR))) {
-                    XposedHelpers.setAdditionalInstanceField(p.args[0], SDR, true);
+                Object configuration = XposedHelpers.getAdditionalInstanceField(p.thisObject, SDR);
+                if (p.args[0] != null && configuration != null) {
+                    XposedHelpers.setAdditionalInstanceField(p.args[0], SDR, configuration);
                 }
             }
         }));
@@ -224,8 +232,10 @@ final class FrontVideoExperiment {
     @TargetApi(33) // Installation is limited to the audited SDK 37 firmware.
     private boolean eligible(Object coreDevice, CaptureRequest.Builder builder)
             throws ReflectiveOperationException {
-        if (!(session.get(coreDevice) instanceof CameraCaptureSession cameraSession)
-                || !Boolean.TRUE.equals(XposedHelpers.getAdditionalInstanceField(cameraSession, SDR))) return false;
+        if (!(session.get(coreDevice) instanceof CameraCaptureSession cameraSession)) return false;
+        Object configuration = XposedHelpers.getAdditionalInstanceField(coreDevice, SDR);
+        if (configuration == null
+                || configuration != XposedHelpers.getAdditionalInstanceField(cameraSession, SDR)) return false;
         CameraDevice device = cameraSession.getDevice();
         if (device == null || !"1".equals(device.getId())) return false;
         if (!(recordBuilders.get(coreDevice) instanceof Map<?, ?> builders)
