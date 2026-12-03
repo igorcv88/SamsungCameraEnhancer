@@ -74,3 +74,19 @@ A curva tonal pública nos dez resultados do R3 é idêntica. Algumas matrizes A
 1. Faça Original, A antigo e **A · AE fixo em 60 FPS** na mesma luz forte. Repita Original e A fixo em luz mais baixa, sem mover o enquadramento. O teste deve manter UHD60 SDR HEVC e incluir rosto, objeto neutro e movimento. Use `bash collect-camera-audit.sh front-video client_fixed` para a dupla Original e A fixo. Forçar a parada entre perfis mantém a condição de partida comparável.
 2. Se A fixo continuar a ~33 ms, teste **A · AE e mínimo Samsung em 60 FPS** (`client_sync`) para separar a faixa pública do mínimo proprietário. Teste também **A · Cliente 4 após configurar a sessão** (`client_repeat`) para separar o parâmetro inicial dos lotes. Confirme o cliente na sessão e nos lotes pelo log, depois confira os resultados Core2.
 3. Só considere UHD60 recuperado quando o sensor e o arquivo tiverem cadência próxima de 16,67 ms com frames distintos em movimento, HEVC e bitrate correspondente ao original. Compare margem VDIS/operação e tremor/recorte visual. Se [60,60] aparece no resultado mas a captura fica a 33 ms mesmo em luz forte, isso enfraquece a hipótese de AE livre e aponta para restrição interna ao caminho de captura, sem identificar por si o nó limitante. Se cair a 16,67 ms mas escurecer, registre o compromisso de exposição. Se recuperar a cadência, compare pele, lábios e meios-tons na prévia e nos clipes com um Snapchat e A+B pareados. Desative o perfil e force a parada para reverter.
+
+## R4 — correção da admissão por fase (0.5.0)
+
+O teste físico de 0.4.0 não validou os braços de cadência fixa. R4 linhas 1604 e 3978: ambos rejeitados com skipped_session_request_signature, AE [15,30], mínimo 15 e máximo 60. Os 60 fps observados eram stock, cliente 0. CLIENT_REPEAT foi o preferido visualmente, mas conservou aproximadamente 29,98 fps e exposição de 33,244662 ms. R4 linhas 2816–2820 confirmam sessão cliente 0 e lotes cliente 4. Linhas 2878–2921 confirmam request de gravação cliente 4, modo 3, AE [15,60] e faixa privada 15–60. A equivalência Snapchat ainda não foi alcançada.
+
+A admissão agora aceita [15,30] exclusivamente no template de sessão nativa SDR60, com faixa privada de gravação 15–60 ou 60–60, demais proteções originais e AE automático. Os lotes posteriores continuam limitados a [15,60] ou [60,60]. CLIENT_FIXED e CLIENT_SYNC alteram a sessão e os lotes; CLIENT_REPEAT_FIXED e CLIENT_REPEAT_SYNC preservam integralmente o template da sessão e aplicam os controles somente aos lotes. Nenhum perfil modifica ISO, exposição manual, encoder, estabilização ou superfícies. O CLIENT_REPEAT anterior fica intacto como referência. A preferência antiga permanece selecionável.
+
+| Perfil | Cliente / AE na sessão | Cliente / AE nos lotes | Mínimo proprietário |
+|---|---|---|---|
+| client_fixed | 4 / 60–60 | 4 / 60–60 | stock |
+| client_sync | 4 / 60–60 | 4 / 60–60 | 60 na sessão e lotes |
+| client_repeat | stock | 4 / stock | stock |
+| client_repeat_fixed | stock | 4 / 60–60 | stock |
+| client_repeat_sync | stock | 4 / 60–60 | 60 somente nos lotes |
+
+Teste em primeiro lugar os dois novos perfis tardios, depois os dois corrigidos, em UHD60 SDR e mesma luz. Force-stop a câmera a cada troca. Use coleta contínua SCEAudit (não dump retrospectivo). Capture 8–10 s por perfil e alguns segundos de movimento com o aparelho em segurança. O resultado de cada perfil só conta se session_configured e burst_submitted mostrarem a intervenção pretendida e CORE2_RECORD_REQUEST/RESULT confirmarem cliente 4, faixa AE, mínimo proprietário e cadência real. Verifique timestamps, ausência de duplicação de frames, HEVC, VDIS e cor. Ausência de tag não é zero. Se o HAL continuar em 30 fps apesar das solicitações confirmadas, investigar o modo de leitura do sensor e o AE; não forçar o encoder nem afirmar que a correção foi física. A análise cromática adicional depende desses testes e de cenas comparáveis; não há LUT nesta revisão.

@@ -250,6 +250,9 @@ final class FrontVideoExperiment {
                         event("skipped_session_request_signature"
                                 + (stock == null ? " request=absent" : " ae="
                                 + stock.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
+                                + " ae_mode=" + stock.get(CaptureRequest.CONTROL_AE_MODE)
+                                + " intent=" + stock.get(CaptureRequest.CONTROL_CAPTURE_INTENT)
+                                + " client=" + stock.get(client) + " mode=" + stock.get(mode)
                                 + " vendor_min=" + stock.get(recordMin)
                                 + " vendor_max=" + stock.get(recordMax)), config.generation);
                         return;
@@ -314,7 +317,13 @@ final class FrontVideoExperiment {
                         if (!(item instanceof CaptureRequest request)) return;
                         CaptureRequest changed = changeRequest(request, false);
                         if (changed == null) {
-                            event("skipped_repeating_stock_signature stage=" + stage, id);
+                            event("skipped_repeating_stock_signature stage=" + stage
+                                    + " ae=" + request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
+                                    + " ae_mode=" + request.get(CaptureRequest.CONTROL_AE_MODE)
+                                    + " intent=" + request.get(CaptureRequest.CONTROL_CAPTURE_INTENT)
+                                    + " client=" + request.get(client) + " mode=" + request.get(mode)
+                                    + " vendor_min=" + request.get(recordMin)
+                                    + " vendor_max=" + request.get(recordMax), id);
                             return;
                         }
                         copies.add(changed);
@@ -332,8 +341,11 @@ final class FrontVideoExperiment {
                 if (p.hasThrowable()) {
                     event("burst_dispatch_failed stage=" + stage, id);
                 } else {
+                    CaptureRequest sent = (CaptureRequest) ((List<?>) p.args[0]).get(0);
                     event("burst_submitted stage=" + stage + " sequence=" + p.getResult()
-                            + " client=" + profile.client + " mode=" + profile.mode
+                            + " client=" + sent.get(client) + " mode=" + sent.get(mode)
+                            + " ae=" + sent.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
+                            + " vendor_min=" + sent.get(recordMin) + " vendor_max=" + sent.get(recordMax)
                             + " cadence=" + profile.cadence.name(), id);
                 }
             }
@@ -345,15 +357,19 @@ final class FrontVideoExperiment {
                 || !FrontVideoPolicy.isStockVideoRequest(stock.get(CaptureRequest.CONTROL_CAPTURE_INTENT),
                         stock.get(client), stock.get(mode))) return null;
         int requestedClient = profile.clientFor(session);
-        boolean fixed = profile.cadence != FrontVideoPolicy.Cadence.NATIVE;
-        boolean sync = profile.cadence == FrontVideoPolicy.Cadence.FIXED_AE_AND_VENDOR;
-        if (profile.clientInRepeatingOnly && session) return stock;
-        if (fixed) {
+        boolean fixed = profile.changesCadence(session);
+        boolean sync = profile.changesVendorMinimum(session);
+        if (profile.cadence != FrontVideoPolicy.Cadence.NATIVE) {
             Range<Integer> range = stock.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
             if (!Integer.valueOf(CaptureRequest.CONTROL_AE_MODE_ON).equals(stock.get(CaptureRequest.CONTROL_AE_MODE))
-                    || range == null || range.getUpper() != FrontVideoPolicy.TARGET_FPS) return null;
+                    || range == null || !FrontVideoPolicy.supportsStockAeCadence(session, range.getLower(), range.getUpper())) return null;
+            // In the initial template [15,30] is valid only because the private
+            // recording range independently confirms 60 fps. Do not broaden the
+            // guard to genuine 30-fps sessions or repeating requests.
+            if ((session || sync) && !FrontVideoPolicy.supportsStockVendorCadence(
+                    stock.get(recordMin), stock.get(recordMax))) return null;
         }
-        if (sync && !FrontVideoPolicy.supportsStockVendorCadence(stock.get(recordMin), stock.get(recordMax))) return null;
+        if (profile.clientInRepeatingOnly && session) return stock;
         // The platform copy constructor duplicates native settings and preserves targets and tags.
         // Mutate the disposable copy only. If either write fails the original remains usable.
         CaptureRequest copy = (CaptureRequest) copyRequest.newInstance(stock);

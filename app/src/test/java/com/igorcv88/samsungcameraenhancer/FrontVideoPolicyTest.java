@@ -83,6 +83,42 @@ public final class FrontVideoPolicyTest {
         assertFalse(MODE.requiresNative60());
     }
 
+    @Test public void initialSessionCadenceAcceptsR4SignatureButRepeatingDoesNot() {
+        assertTrue(FrontVideoPolicy.supportsStockAeCadence(true, 15, 30));
+        assertFalse(FrontVideoPolicy.supportsStockAeCadence(false, 15, 30));
+        for (boolean session : new boolean[]{true, false}) {
+            assertTrue(FrontVideoPolicy.supportsStockAeCadence(session, 15, 60));
+            assertTrue(FrontVideoPolicy.supportsStockAeCadence(session, 60, 60));
+            assertFalse(FrontVideoPolicy.supportsStockAeCadence(session, 30, 30));
+            assertFalse(FrontVideoPolicy.supportsStockAeCadence(session, 7, 30));
+            assertFalse(FrontVideoPolicy.supportsStockAeCadence(session, 30, 60));
+            assertFalse(FrontVideoPolicy.supportsStockAeCadence(session, null, 60));
+            assertFalse(FrontVideoPolicy.supportsStockAeCadence(session, 15, null));
+        }
+    }
+
+    @Test public void lateFixedArmsNeverChangeInitialSession() {
+        var lateFixed = FrontVideoPolicy.Profile.CLIENT_REPEAT_FIXED;
+        var lateSync = FrontVideoPolicy.Profile.CLIENT_REPEAT_SYNC;
+        assertEquals(lateFixed, FrontVideoPolicy.Profile.fromSetting("client_repeat_fixed"));
+        assertEquals(lateSync, FrontVideoPolicy.Profile.fromSetting("client_repeat_sync"));
+        for (var profile : new FrontVideoPolicy.Profile[]{lateFixed, lateSync}) {
+            assertEquals(0, profile.clientFor(true));
+            assertEquals(4, profile.clientFor(false));
+            assertFalse(profile.changesCadence(true));
+            assertFalse(profile.changesVendorMinimum(true));
+            assertTrue(profile.changesCadence(false));
+            assertTrue(profile.requiresNative60());
+            assertEquals(3, profile.mode);
+            assertEquals(PARAMS, FrontVideoPolicy.cameraParametersFor(profile, PARAMS));
+        }
+        assertFalse(lateFixed.changesVendorMinimum(false));
+        assertTrue(lateSync.changesVendorMinimum(false));
+        assertTrue(FrontVideoPolicy.Profile.CLIENT_FIXED.changesCadence(true));
+        assertTrue(FrontVideoPolicy.Profile.CLIENT_SYNC.changesVendorMinimum(true));
+        assertFalse(FrontVideoPolicy.Profile.CLIENT_REPEAT.changesCadence(false));
+    }
+
     @Test public void requiresTheStockHighFrequencyConfiguration() {
         assertTrue(FrontVideoPolicy.isConfiguredForNative60(PARAMS));
         assertFalse(FrontVideoPolicy.isConfiguredForNative60(PARAMS.replace("60", "30")));

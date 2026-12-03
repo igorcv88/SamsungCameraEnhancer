@@ -5,7 +5,7 @@ final class FrontVideoPolicy {
     static final String MODULE = "com.igorcv88.samsungcameraenhancer";
     static final String PREFS = "front_video";
     static final String PROFILE = "isp_profile";
-    static final String VERSION = "0.4.0-isp-cadence";
+    static final String VERSION = "0.5.0-cadence-phase";
     static final String CLIENT = "samsung.android.control.cameraClient";
     static final String MODE = "samsung.android.control.shootingMode";
     static final String RECORD_MIN = "samsung.android.control.recordingMinFps";
@@ -19,6 +19,8 @@ final class FrontVideoPolicy {
         CLIENT_FIXED("client_fixed", 4, 3, Cadence.FIXED_AE, false),
         CLIENT_REPEAT("client_repeat", 4, 3, Cadence.NATIVE, true),
         CLIENT_SYNC("client_sync", 4, 3, Cadence.FIXED_AE_AND_VENDOR, false),
+        CLIENT_REPEAT_FIXED("client_repeat_fixed", 4, 3, Cadence.FIXED_AE, true),
+        CLIENT_REPEAT_SYNC("client_repeat_sync", 4, 3, Cadence.FIXED_AE_AND_VENDOR, true),
         CLIENT("client", 4, 3),
         MODE("mode", 0, 1),
         BOTH("both", 4, 1);
@@ -43,6 +45,15 @@ final class FrontVideoPolicy {
 
         int clientFor(boolean session) {
             return session && clientInRepeatingOnly ? 0 : client;
+        }
+
+        // Late arms preserve the entire initial session request, not just cameraClient.
+        boolean changesCadence(boolean session) {
+            return cadence != Cadence.NATIVE && !(session && clientInRepeatingOnly);
+        }
+
+        boolean changesVendorMinimum(boolean session) {
+            return cadence == Cadence.FIXED_AE_AND_VENDOR && changesCadence(session);
         }
 
         boolean requiresNative60() {
@@ -100,6 +111,15 @@ final class FrontVideoPolicy {
             found = true;
         }
         return found;
+    }
+
+    // Only called after the exact build, SDR video, native recording-fps=60,
+    // logical front camera and advertised [60,60] checks in the hook.
+    // R4 initial session AE=[15,30], private recording range=[15,60].
+    static boolean supportsStockAeCadence(boolean session, Integer lower, Integer upper) {
+        if (lower == null || upper == null) return false;
+        if (lower == 15 && upper == TARGET_FPS || lower == TARGET_FPS && upper == TARGET_FPS) return true;
+        return session && lower == 15 && upper == 30;
     }
 
     static boolean supportsStockVendorCadence(Integer minimum, Integer maximum) {
