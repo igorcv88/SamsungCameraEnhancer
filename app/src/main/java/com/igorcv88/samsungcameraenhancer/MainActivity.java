@@ -1,10 +1,9 @@
 package com.igorcv88.samsungcameraenhancer;
 
-import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -54,17 +53,19 @@ public final class MainActivity extends Activity {
         content.addView(instructions);
 
         try {
-            SharedPreferences prefs = experimentPreferences();
+            SharedPreferences prefs = ProfileStore.local(this);
             profiles.check(buttons.get(savedProfile(prefs)).getId());
             buttons.forEach((profile, button) -> button.setOnClickListener(view -> {
                 if (prefs.edit().putString(FrontVideoPolicy.PROFILE, profile.setting).commit()) {
+                    Log.i("SCEAudit", "UI profile_saved=" + profile.setting);
                     Toast.makeText(this, R.string.front_video_restart, Toast.LENGTH_SHORT).show();
                 } else {
                     profiles.check(buttons.get(savedProfile(prefs)).getId());
                     Toast.makeText(this, R.string.front_video_save_failed, Toast.LENGTH_SHORT).show();
                 }
             }));
-        } catch (SecurityException e) {
+        } catch (RuntimeException e) {
+            Log.w("SCEAudit", "UI local_preferences_unavailable error=" + e.getClass().getSimpleName());
             buttons.values().forEach(button -> button.setEnabled(false));
             instructions.setText(R.string.front_video_preferences_unavailable);
         }
@@ -76,10 +77,4 @@ public final class MainActivity extends Activity {
         return FrontVideoPolicy.Profile.fromSetting(prefs.getString(FrontVideoPolicy.PROFILE, null));
     }
 
-    // LSPosed shares this file with the scoped camera process. It contains the selected profile.
-    @SuppressWarnings("deprecation")
-    @SuppressLint("WorldReadableFiles")
-    private SharedPreferences experimentPreferences() {
-        return getSharedPreferences(FrontVideoPolicy.PREFS, Context.MODE_WORLD_READABLE);
-    }
 }

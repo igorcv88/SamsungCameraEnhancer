@@ -29,7 +29,6 @@ import java.util.zip.ZipFile;
 import java.util.concurrent.atomic.AtomicLong;
 
 import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
@@ -49,11 +48,15 @@ final class FrontVideoExperiment {
                     if (p.hasThrowable() || !(p.args[0] instanceof Context context)
                             || !FrontVideoPolicy.PACKAGE.equals(context.getPackageName())) return;
                     try {
-                        var preferences = new XSharedPreferences(FrontVideoPolicy.MODULE, FrontVideoPolicy.PREFS);
-                        var profile = FrontVideoPolicy.Profile.fromSetting(
-                                preferences.getString(FrontVideoPolicy.PROFILE, null));
+                        // Explicit read-only Binder bridge. No legacy world-readable preferences.
+                        var profile = ProfileStore.readFromCamera(context);
+                        if (profile == null) {
+                            log("profile_bridge_unavailable_using_stock");
+                            return;
+                        }
+                        log("profile_bridge_read profile=" + profile.setting);
                         if (profile == FrontVideoPolicy.Profile.STOCK) {
-                            log("stock_or_preference_unavailable");
+                            log("stock_selected");
                             return;
                         }
                         long version = context.getPackageManager()
