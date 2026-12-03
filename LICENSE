@@ -1,21 +1,51 @@
-MIT License
+SamsungCameraEnhancer — Termos de licenciamento
+Copyright © 2026 Igor (igorcv88). Todos os direitos reservados.
 
-Copyright (c) 2026 Igor
+1. Escopo
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Estes termos se aplicam ao código, à documentação e aos demais materiais
+originais do SamsungCameraEnhancer sobre os quais o titular detém direitos.
+Componentes de terceiros permanecem sujeitos às respectivas licenças e
+avisos. As permissões previstas na legislação aplicável são preservadas.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. Consulta e referência pública
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+O código é disponibilizado para consulta pública. É permitido mencionar,
+descrever e indicar o SamsungCameraEnhancer em blogs, fóruns ou outras divulgações
+públicas, com crédito a Igor (igorcv88) e link para o repositório oficial
+https://github.com/igorcv88/SamsungCameraEnhancer. Essa permissão cobre referências
+ao projeto, sem republicação do código ou dos materiais protegidos.
+
+3. Fork no GitHub
+
+A visualização e a criação e manutenção de um fork vinculado à rede do
+repositório oficial no GitHub são admitidas na medida prevista pelos Termos
+de Serviço do GitHub. Estes termos não ampliam nem restringem as permissões
+que resultem diretamente dos Termos de Serviço da plataforma.
+
+É expressamente proibido, sem autorização prévia, expressa e por escrito
+do titular, desvincular um fork para torná-lo um repositório independente,
+recriá-lo como repositório separado ou republicar, espelhar ou transferir
+seu conteúdo para outro repositório ou serviço. A regra abrange cópias
+parciais, código modificado e a publicação sob outro nome ou conta.
+
+4. Demais usos do código
+
+Fora das permissões descritas acima, copiar, reproduzir, redistribuir,
+modificar, adaptar, portar, sublicenciar ou incorporar código do SamsungCameraEnhancer
+em outro projeto, inclusive por meio de implementação derivada, exige
+autorização prévia, expressa e por escrito do titular. Atribuir crédito,
+dar acesso gratuito ou manter outro repositório público não substitui a
+autorização. A regra se aplica a usos comerciais e não comerciais.
+
+5. Uso de versões oficiais
+
+O titular permite instalar e executar para uso próprio os APKs do
+SamsungCameraEnhancer que ele disponibilizar oficialmente para esse fim. Essa
+permissão não inclui redistribuir APKs, publicar versões modificadas nem
+reutilizar o código que os compõe.
+
+6. Autorizações
+
+Pedidos de autorização devem ser dirigidos a Igor (igorcv88) pelo perfil
+oficial https://github.com/igorcv88.
