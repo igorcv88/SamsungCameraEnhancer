@@ -36,7 +36,7 @@ final class SnapCadencePolicy {
 
     static int consecutiveFastFrames(int count, long previous, long now) {
         long delta = now - previous;
-        return previous > 0 && delta >= 12_000_000L && delta <= 20_000_000L ? Math.min(12, count + 1) : 0;
+        return previous > 0 && delta >= 16_200_000L && delta <= 17_100_000L ? Math.min(12, count + 1) : 0;
     }
 
     private SnapCadencePolicy() {}

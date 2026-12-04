@@ -35,6 +35,7 @@ public final class SnapCadencePolicyTest {
     @Test public void duplicateOrThirtyFpsSensorTimestampsDoNotCount() {
         assertEquals(3, SnapCadencePolicy.consecutiveFastFrames(2, 100_000_000, 116_666_667));
         assertEquals(0, SnapCadencePolicy.consecutiveFastFrames(8, 100_000_000, 133_333_333));
+        assertEquals(0, SnapCadencePolicy.consecutiveFastFrames(8, 100_000_000, 120_000_000));
         assertEquals(0, SnapCadencePolicy.consecutiveFastFrames(8, 100_000_000, 100_000_000));
         assertEquals(0, SnapCadencePolicy.consecutiveFastFrames(8, 0, 16_666_667));
     }

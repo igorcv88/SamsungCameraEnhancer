@@ -60,14 +60,31 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || 1 }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 .github/scripts/version.py --preview --pr "$PR_NUMBER" --sha "$HEAD_SHA"
+      - name: Resolve APK variant
+        id: variant
+        env:
+          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$SOURCE_BRANCH" == "experiment/snapchat-vdis-60" ]]; then
+            echo "snap_experiment=true" >> "$GITHUB_OUTPUT"
+            echo "package=com.igorcv88.snapchatcapture" >> "$GITHUB_OUTPUT"
+            echo "artifact=SnapchatCaptureExperiment" >> "$GITHUB_OUTPUT"
+          else
+            echo "snap_experiment=false" >> "$GITHUB_OUTPUT"
+            echo "package=com.igorcv88.samsungcameraenhancer" >> "$GITHUB_OUTPUT"
+            echo "artifact=SamsungCameraEnhancer" >> "$GITHUB_OUTPUT"
+          fi
       - name: Tests, lint and release compilation
         env:
+          SNAP_EXPERIMENT: ${{ steps.variant.outputs.snap_experiment }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
           python3 .github/scripts/test_version.py
           bash -n .github/scripts/sign-apk.sh
-          gradle --no-daemon --build-cache :app:testDebugUnitTest :app:lintDebug :app:assembleRelease -PSNAP_EXPERIMENT=true -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE"
+          gradle --no-daemon --build-cache :app:testDebugUnitTest :app:lintDebug :app:assembleRelease -PSNAP_EXPERIMENT="$SNAP_EXPERIMENT" -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE"
       - name: Sign and verify owner PR APK
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner
         env:
@@ -75,16 +92,17 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          EXPECTED_PACKAGE: com.igorcv88.snapchatcapture
+          EXPECTED_PACKAGE: ${{ steps.variant.outputs.package }}
+          ARTIFACT_NAME: ${{ steps.variant.outputs.artifact }}
           EXPECTED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
           EXPECTED_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: bash .github/scripts/sign-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk "preview/SnapchatCaptureExperiment-${EXPECTED_VERSION_NAME}.apk"
+        run: bash .github/scripts/sign-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk "preview/${ARTIFACT_NAME}-${EXPECTED_VERSION_NAME}.apk"
       - name: Upload temporary signed APK
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner
         uses: actions/upload-artifact@v4
         with:
-          name: SnapchatCaptureExperiment-${{ steps.version.outputs.version_name }}
+          name: ${{ steps.variant.outputs.artifact }}-${{ steps.version.outputs.version_name }}
           path: preview/
           if-no-files-found: error
           retention-days: 1
