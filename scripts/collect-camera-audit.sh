@@ -29,10 +29,13 @@ case "${1:-audit}" in
             client_sync) profile="A · AE e mínimo Samsung em 60 FPS" ;;
             client_repeat_fixed) profile="A tardio · AE fixo em 60 FPS" ;;
             client_repeat_sync) profile="A tardio · AE e mínimo Samsung em 60 FPS" ;;
+            color_light) profile="Cor 1 · LightCondition + Tardio 1" ;;
+            color_exposure) profile="Cor 2 · AE +0,75 EV aprox. + Tardio 1" ;;
+            color_hq) profile="Cor 3 · Redução de ruído e nitidez HQ + Tardio 1" ;;
             client) profile="A · Cliente ISP 4" ;;
             mode) profile="B · Modo ISP 1" ;;
             both) profile="A + B · Cliente 4 e modo 1" ;;
-            *) echo "Choose client_fixed, client_repeat, client_sync, client_repeat_fixed, client_repeat_sync, client, mode or both." >&2; exit 2 ;;
+            *) echo "Choose client_fixed, client_repeat, client_sync, client_repeat_fixed, client_repeat_sync, color_light, color_exposure, color_hq, client, mode or both." >&2; exit 2 ;;
         esac
         test_camera UHD60_STOCK com.sec.android.app.camera "Select Original Samsung in SamsungCameraEnhancer. Record front UHD60 SDR HEVC."
         test_camera "UHD60_${variant}" com.sec.android.app.camera "Select $profile in SamsungCameraEnhancer. Repeat front UHD60 SDR HEVC."
@@ -44,7 +47,7 @@ case "${1:-audit}" in
         test_camera SAMSUNG_UHD60 com.sec.android.app.camera "Samsung: UHD60 SDR"
         ;;
     *)
-        echo "Usage: $0 [audit|front-video [client_fixed|client_repeat|client_sync|client_repeat_fixed|client_repeat_sync|client|mode|both]]" >&2
+        echo "Usage: $0 [audit|front-video [client_fixed|client_repeat|client_sync|client_repeat_fixed|client_repeat_sync|color_light|color_exposure|color_hq|client|mode|both]]" >&2
         exit 2
         ;;
 esac

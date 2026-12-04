@@ -30,6 +30,7 @@ import java.util.Set;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /** Observation only. Never alter hook arguments, results, or camera state. */
@@ -44,7 +45,24 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
         if (lp.processName == null || !(lp.processName.equals(lp.packageName)
                 || lp.processName.startsWith(lp.packageName + ":"))) return;
         if (!INITIALIZED.add(lp.processName)) return;
+        // The two APK variants can both be enabled in the Snapchat process.
+        // A boot-class-keyed marker is shared by the LSPosed API across
+        // module classloaders; the ordinary static Set above is not.
+        if ("com.snapchat.android".equals(lp.packageName)) {
+            synchronized (CameraManager.class) {
+                final String sharedKey = "sce_shared_camera_observer_v1";
+                if (Boolean.TRUE.equals(XposedHelpers.getAdditionalStaticField(CameraManager.class, sharedKey))) {
+                    Log.i(TAG, "shared_snap_observer_already_installed");
+                    return;
+                }
+                XposedHelpers.setAdditionalStaticField(CameraManager.class, sharedKey, Boolean.TRUE);
+            }
+        }
         new Probe(lp.packageName, lp.processName, lp.classLoader).install();
+        if ("com.sec.android.app.camera".equals(lp.packageName)
+                || "com.snapchat.android".equals(lp.packageName)) {
+            PipelineAudit.install(lp.packageName, lp.processName, lp.classLoader);
+        }
         if (FrontVideoPolicy.PACKAGE.equals(lp.packageName) && lp.packageName.equals(lp.processName)) {
             FrontVideoExperiment.installAfterAttach(lp.classLoader);
         }
@@ -342,6 +360,18 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
                     float[] points = new float[t.getPointCount(channel) * 2];
                     t.copyColorCurve(channel, points, 0);
                     b.append(encode(java.util.Arrays.copyOf(points, n * 2)));
+                }
+                return b.append("]").toString();
+            }
+            // The vendor SW-ISP transform can be exposed as Rational[].
+            // Keep its existing exact key allowlist; never serialize arbitrary objects.
+            if (v instanceof Rational[] matrix) {
+                if (matrix.length > 64) return null;
+                StringBuilder b = new StringBuilder("[");
+                for (int i = 0; i < matrix.length; i++) {
+                    if (matrix[i] == null) return null;
+                    if (i != 0) b.append(",");
+                    b.append(encode(matrix[i]));
                 }
                 return b.append("]").toString();
             }

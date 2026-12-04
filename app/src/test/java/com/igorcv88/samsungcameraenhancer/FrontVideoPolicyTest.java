@@ -31,7 +31,9 @@ public final class FrontVideoPolicyTest {
     }
 
     @Test public void profilesAreIndependentAndLegacySettingIsNotReused() {
-        assertEquals(STOCK, FrontVideoPolicy.Profile.fromSetting(null));
+        assertEquals(FrontVideoPolicy.Profile.ISP_RECORD_USE_CASE, FrontVideoPolicy.Profile.fromSetting(null));
+        assertEquals(STOCK, FrontVideoPolicy.Profile.fromSetting("stock"));
+        assertEquals(FrontVideoPolicy.Profile.ISP_RECORD_USE_CASE, FrontVideoPolicy.Profile.fromSetting("client_repeat_fixed_photo"));
         assertEquals(STOCK, FrontVideoPolicy.Profile.fromSetting("light_condition"));
         assertEquals(CLIENT, FrontVideoPolicy.Profile.fromSetting("client"));
         assertEquals(MODE, FrontVideoPolicy.Profile.fromSetting("mode"));
@@ -130,6 +132,49 @@ public final class FrontVideoPolicyTest {
         assertFalse(FrontVideoPolicy.supportsStockVendorCadence(15, 30));
         assertFalse(FrontVideoPolicy.supportsStockVendorCadence(null, 60));
         assertFalse(FrontVideoPolicy.supportsStockVendorCadence(15, null));
+    }
+
+    @Test public void photoScopePreservesStillAndExcludesVideoAndPro() {
+        String photo = "shootingmode=2;recording-fps=0;recording_dr_mode=sdr;";
+        assertTrue(FrontVideoPolicy.isNormalPhotoParameters(photo));
+        assertFalse(FrontVideoPolicy.isNormalPhotoParameters(photo.replace("mode=2", "mode=5")));
+        assertFalse(FrontVideoPolicy.isNormalPhotoParameters(photo.replace("mode=2", "mode=3")));
+        assertFalse(FrontVideoPolicy.isNormalPhotoParameters(photo.replace("fps=0", "fps=60")));
+        assertFalse(FrontVideoPolicy.isNormalPhotoParameters(photo + "shootingmode=2;"));
+        assertFalse(FrontVideoPolicy.isNormalPhotoParameters(photo.replace("sdr", "hlg")));
+        assertTrue(FrontVideoPolicy.isNormalPhotoRequest(1, 0, 2, 0));
+        assertTrue(FrontVideoPolicy.isNormalPhotoRequest(2, 0, 2, null));
+        assertFalse(FrontVideoPolicy.isNormalPhotoRequest(5, 4, 2, 0));
+        assertTrue(FrontVideoPolicy.isNormalPhotoRequest(5, 0, 2, 0));
+        assertFalse(FrontVideoPolicy.isNormalPhotoRequest(3, 0, 2, 0));
+        assertFalse(FrontVideoPolicy.isNormalPhotoRequest(2, 0, 5, 0));
+        assertFalse(FrontVideoPolicy.isNormalPhotoRequest(2, 0, 2, 60));
+        var p = FrontVideoPolicy.Profile.ISP_RECORD_USE_CASE;
+        assertEquals(0, p.clientFor(true));
+        assertEquals(4, p.clientFor(false));
+        assertEquals(FrontVideoPolicy.Cadence.FIXED_AE, p.cadence);
+    }
+
+    @Test public void mode2OnlyAdmitsExactFrontNormalMakersAndPrimaryPhotoPair() {
+        String prefix = "com.samsung.android.camera.core2.maker.";
+        assertTrue(FrontVideoPolicy.normalFrontMaker("1", prefix + "SelfiePhotoMaker", true));
+        assertTrue(FrontVideoPolicy.normalFrontMaker("1", prefix + "VideoMaker", false));
+        for (String camera : new String[]{"0", "20", "2", "4", null}) {
+            assertFalse(FrontVideoPolicy.normalFrontMaker(camera, prefix + "SelfiePhotoMaker", true));
+            assertFalse(FrontVideoPolicy.normalFrontMaker(camera, prefix + "VideoMaker", false));
+        }
+        for (String maker : new String[]{"RearPhotoMaker", "BeautyPhotoMaker", "ProPhotoMaker", "ProVideoMaker", "PortraitPhotoMaker", "VideoMaker"}) {
+            assertFalse(FrontVideoPolicy.normalFrontMaker("1", prefix + maker, true));
+        }
+        assertFalse(FrontVideoPolicy.normalFrontMaker("1", prefix + "ProVideoMaker", false));
+        assertTrue(FrontVideoPolicy.photoOutputCandidate(0x20000, 33, 4000, 2252, 1));
+        assertTrue(FrontVideoPolicy.photoOutputCandidate(0x20000, 35, 4000, 3000, 1));
+        assertFalse(FrontVideoPolicy.photoOutputCandidate(0x20000, 37, 4000, 3000, 1));
+        assertFalse(FrontVideoPolicy.photoOutputCandidate(0x2020000, 33, 3392, 1908, 1));
+        assertFalse(FrontVideoPolicy.photoOutputCandidate(0x40000, 35, 512, 288, 1));
+        assertFalse(FrontVideoPolicy.photoOutputCandidate(0x20000, 33, 4000, 2252, 2));
+        assertTrue(FrontVideoPolicy.supportsStillCaptureUseCase(new long[]{0, 2, 3}));
+        assertFalse(FrontVideoPolicy.supportsStillCaptureUseCase(new long[]{0, 3}));
     }
 
     @Test public void admitsBothStockVideoIntentsAndRequiresStockVendorValues() {
