@@ -11,6 +11,7 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.DynamicRangeProfiles;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
+import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.SystemClock;
@@ -28,6 +29,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.zip.ZipFile;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -95,6 +97,12 @@ final class FrontVideoExperiment {
     private final Constructor<OutputConfiguration> copyOutput;
     private final CaptureRequest.Key<Integer> client, mode, recordMin, recordMax, light;
     private final Class<?> coreSessionCallback, previewCallback, recordCallback;
+    private final Map<MediaRecorder, RecorderSpec> recorders = new WeakHashMap<>();
+
+    private static final class RecorderSpec {
+        int width, height, fps;
+        Surface surface;
+    }
 
     private static final class Configuration {
         final Object core;
@@ -171,6 +179,7 @@ final class FrontVideoExperiment {
     private void install() {
         List<XC_MethodHook.Unhook> hooks = new ArrayList<>();
         try {
+            if (copyOutput != null) installRecorderTracking(hooks);
             hooks.add(XposedBridge.hookMethod(configure, configureHook()));
             hooks.add(XposedBridge.hookMethod(applyParameters, parametersHook()));
             hooks.add(XposedBridge.hookMethod(createSession, sessionHook()));
@@ -180,6 +189,41 @@ final class FrontVideoExperiment {
             for (var hook : hooks) hook.unhook();
             throw e;
         }
+    }
+
+    private void installRecorderTracking(List<XC_MethodHook.Unhook> hooks) {
+        for (String name : new String[]{"setVideoSize", "setVideoFrameRate", "setInputSurface", "reset", "release"}) {
+            hooks.addAll(XposedBridge.hookAllMethods(MediaRecorder.class, name, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.hasThrowable() || !(p.thisObject instanceof MediaRecorder recorder)) return;
+                    synchronized (recorders) {
+                        if ("reset".equals(name) || "release".equals(name)) {
+                            recorders.remove(recorder);
+                            return;
+                        }
+                        RecorderSpec spec = recorders.computeIfAbsent(recorder, ignored -> new RecorderSpec());
+                        if ("setVideoSize".equals(name)) {
+                            spec.width = (int) p.args[0];
+                            spec.height = (int) p.args[1];
+                        } else if ("setVideoFrameRate".equals(name)) {
+                            spec.fps = (int) p.args[0];
+                        } else if (p.args[0] instanceof Surface surface) {
+                            spec.surface = surface;
+                        }
+                    }
+                }
+            }));
+        }
+    }
+
+    private boolean isConfiguredUhdRecorder(Surface surface) {
+        synchronized (recorders) {
+            for (RecorderSpec spec : recorders.values()) {
+                if (spec.surface == surface && spec.fps == FrontVideoPolicy.TARGET_FPS
+                        && FrontVideoPolicy.isUhdRecordingSize(spec.width, spec.height)) return true;
+            }
+        }
+        return false;
     }
 
     private XC_MethodHook configureHook() {
@@ -287,7 +331,7 @@ final class FrontVideoExperiment {
                         return;
                     }
                     if (copyOutput != null) {
-                        SessionConfiguration experimental = recordingUseCaseSession(session, recordingSurface, config.device);
+                        SessionConfiguration experimental = recordingUseCaseSession(session, recordingSurface, config.device, config.generation);
                         if (experimental == null) {
                             // A rejected alternative is not a reason to lose the validated
                             // late client/fixed-AE baseline. Keep the stock outputs and
@@ -519,15 +563,37 @@ final class FrontVideoExperiment {
     }
 
     private SessionConfiguration recordingUseCaseSession(SessionConfiguration stock, Surface recording,
-                                                         CameraDevice device)
+                                                         CameraDevice device, long generation)
             throws ReflectiveOperationException, android.hardware.camera2.CameraAccessException {
         if (Build.VERSION.SDK_INT < 34 || cameraManager == null || recording == null
-                || stock.getInputConfiguration() != null || stock.getColorSpace() != null
-                || !(surfaceSize.invoke(null, recording) instanceof Size size)
-                || !FrontVideoPolicy.isUhdRecordingSize(size.getWidth(), size.getHeight())) return null;
+                || stock.getInputConfiguration() != null || stock.getColorSpace() != null) {
+            event("stream_probe_blocked reason=session_shape", generation);
+            return null;
+        }
+        // The persistent input surface can still be 1x1 until the session is
+        // configured. Authenticate the UHD60 target using successful native
+        // recorder setters and exact Surface identity, not provisional size.
+        if (!isConfiguredUhdRecorder(recording)) {
+            event("stream_probe_blocked reason=recorder_identity_or_configuration", generation);
+            return null;
+        }
+        Object measured = surfaceSize.invoke(null, recording);
+        if (!(measured instanceof Size size)) {
+            event("stream_probe_blocked reason=surface_size_unavailable", generation);
+            return null;
+        }
+        if (!FrontVideoPolicy.isUhdRecordingSize(size.getWidth(), size.getHeight())
+                && !(size.getWidth() == 1 && size.getHeight() == 1)) {
+            event("stream_probe_blocked reason=unexpected_surface_size size=" + size, generation);
+            return null;
+        }
+        event("stream_probe_recorder_verified requested=3840x2160@60 surface_size=" + size, generation);
         var caps = cameraManager.getCameraCharacteristics(device.getId());
         if (!FrontVideoPolicy.supportsVideoRecordUseCase(
-                caps.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES))) return null;
+                caps.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES))) {
+            event("stream_probe_blocked reason=use_case_not_advertised", generation);
+            return null;
+        }
         var outputs = new ArrayList<OutputConfiguration>(stock.getOutputConfigurations().size());
         for (OutputConfiguration output : stock.getOutputConfigurations()) {
             if (output.getStreamUseCase() == FrontVideoPolicy.OBSERVED_UHD_RECORD_USE_CASE
@@ -535,6 +601,8 @@ final class FrontVideoExperiment {
                 OutputConfiguration replacement = copyOutput.newInstance(output);
                 if (replacement.getSurface() != recording) return null;
                 replacement.setStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD);
+                if (replacement.getStreamUseCase() != FrontVideoPolicy.VIDEO_RECORD_USE_CASE)
+                    throw new IllegalStateException("stream_use_case_not_written");
                 outputs.add(replacement);
             } else {
                 outputs.add(output);
@@ -543,12 +611,20 @@ final class FrontVideoExperiment {
         var experimental = new SessionConfiguration(stock.getSessionType(), outputs,
                 stock.getExecutor(), stock.getStateCallback());
         experimental.setSessionParameters(stock.getSessionParameters());
+        // The user explicitly selected this experimental stream arm.
+        // A support query is advisory here, not proof of the actual outcome
+        // with the OEM persistent recorder surface. Submit the exact candidate
+        // once, without retry or fabricating support, and let Camera2/HAL
+        // accept or reject it. The normal onConfigured UHD check remains.
         try {
-            return device.isSessionConfigurationSupported(experimental) ? experimental : null;
+            boolean supported = device.isSessionConfigurationSupported(experimental);
+            event("stream_probe_support_query supported=" + supported, generation);
         } catch (UnsupportedOperationException unavailable) {
-            // The stream changes during configuration. Do not risk dispatch without a support check.
-            return null;
+            event("stream_probe_support_query unavailable", generation);
+        } catch (IllegalArgumentException rejected) {
+            event("stream_probe_support_query invalid_argument", generation);
         }
+        return experimental;
     }
 
     private static Surface observedRecordingSurface(SessionConfiguration session) {
