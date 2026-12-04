@@ -39,6 +39,8 @@ final class PipelineAudit {
     private final String prefix;
     private final boolean snapchat;
     private final ThreadLocal<GlRoute> gl = ThreadLocal.withInitial(GlRoute::new);
+    private final Map<EGLSurface, String> eglWindows = Collections.synchronizedMap(new HashMap<>());
+    private volatile long encoderEpoch;
     private final ClassLoader loader;
     private final Map<String, AuditPolicy.Sampler> budgets = new ConcurrentHashMap<>();
     private final Map<Object, Boolean> videoEncoders = Collections.synchronizedMap(new WeakHashMap<>());
@@ -144,13 +146,9 @@ final class PipelineAudit {
     private static final class GlRoute {
         EGLContext context;
         EGLSurface window;
-        int program;
-        int framebuffer = -1;
+        final int[] query = new int[1];
         final int[] drawn = new int[8];
-        final boolean[] defaultFramebufferObserved = new boolean[8];
         final int[] lowLightAtDraw = new int[8];
-        final Map<Integer, Integer> lowLightLocations = new HashMap<>();
-        final Map<Integer, Integer> lowLightValues = new HashMap<>();
         final ArrayList<WindowSample> windows = new ArrayList<>();
         WindowSample sample;
         int count;
@@ -168,26 +166,49 @@ final class PipelineAudit {
             windows.add(sample);
         }
 
-        void draw() {
-            if (sample == null || sample.swaps >= 3 || program == 0 || framebuffer > 0) return;
-            int lowLight = lowLightValues.getOrDefault(program, -1);
+        void draw(long epoch) {
+            if (sample == null) return;
+            if (sample.epoch != epoch) {
+                sample.epoch = epoch;
+                sample.attempts = 0;
+                sample.swaps = 0;
+                count = 0;
+                truncated = false;
+            }
+            if (sample.swaps >= 3 || sample.attempts >= 24) return;
+            sample.attempts++;
+            if (!window.equals(EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW))
+                    || !context.equals(EGL14.eglGetCurrentContext())) return;
+
+            // Query the driver only within the window budget. Leave the GL error queue alone.
+            query[0] = -1;
+            GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, query, 0);
+            if (query[0] != 0) return;
+            query[0] = 0;
+            GLES20.glGetIntegerv(GLES20.GL_CURRENT_PROGRAM, query, 0);
+            int program = query[0];
+            if (program == 0) return;
+
+            int location = GLES20.glGetUniformLocation(program, "uIsLowLightOn");
+            query[0] = -1;
+            if (location >= 0) GLES20.glGetUniformiv(program, location, query, 0);
+            int lowLight = query[0];
             for (int i = 0; i < count; i++) {
-                if (drawn[i] != program || lowLightAtDraw[i] != lowLight) continue;
-                defaultFramebufferObserved[i] |= framebuffer == 0;
-                return;
+                if (drawn[i] == program && lowLightAtDraw[i] == lowLight) return;
             }
             if (count == drawn.length) {
                 truncated = true;
             } else {
                 drawn[count] = program;
-                lowLightAtDraw[count] = lowLight;
-                defaultFramebufferObserved[count++] = framebuffer == 0;
+                lowLightAtDraw[count++] = lowLight;
             }
         }
     }
 
     private static final class WindowSample {
         final EGLSurface surface;
+        long epoch;
+        int attempts;
         int swaps;
 
         WindowSample(EGLSurface surface) {
@@ -224,13 +245,7 @@ final class PipelineAudit {
             boolean contextChanged = !context.equals(route.context);
             boolean windowChanged = !window.equals(route.window);
             if (!contextChanged && !windowChanged) return;
-            if (contextChanged) {
-                route.program = 0;
-                route.framebuffer = -1;
-                route.context = context;
-                route.lowLightLocations.clear();
-                route.lowLightValues.clear();
-            }
+            route.context = context;
             if (windowChanged) {
                 route.window = window;
                 route.selectWindow(window);
@@ -238,55 +253,25 @@ final class PipelineAudit {
             route.count = 0;
             route.truncated = false;
         });
-        hookGl(GLES20.class, "glUseProgram", p -> gl.get().program = (int) p.args[0]);
-        hookGl(GLES20.class, "glBindFramebuffer", p -> {
-            int target = (int) p.args[0];
-            if (target == GLES20.GL_FRAMEBUFFER || target == 0x8CA9 /* GL_DRAW_FRAMEBUFFER */)
-                gl.get().framebuffer = (int) p.args[1];
-        });
-        hookGl(GLES20.class, "glGetUniformLocation", p -> {
-            if (!"uIsLowLightOn".equals(p.args[1]) || !(p.getResult() instanceof Integer location)
-                    || location < 0) return;
-            GlRoute route = gl.get();
-            int program = (int) p.args[0];
-            if (route.lowLightLocations.size() < 32 || route.lowLightLocations.containsKey(program)) {
-                route.lowLightLocations.put(program, location);
-                if (take("gl_low_light_location"))
-                    line("gl_low_light_location" + glContext() + " program=" + program
-                            + " location=" + location);
-            }
-        });
-        hookGl(GLES20.class, "glUniform1i", p -> {
-            GlRoute route = gl.get();
-            if (route.lowLightLocations.isEmpty()) return;
-            Integer location = route.lowLightLocations.get(route.program);
-            if (!p.args[0].equals(location)) return;
-            int value = (int) p.args[1] == 0 ? 0 : 1;
-            Integer old = route.lowLightValues.put(route.program, value);
-            if ((old == null || old != value) && take("gl_low_light_write"))
-                line("gl_low_light_write" + glContext() + " program=" + route.program
-                        + " value=" + value);
-        });
         hookGl(GLES20.class, "glDrawArrays", p -> {
-            if ((int) p.args[2] > 0) gl.get().draw();
+            if ((int) p.args[2] > 0) gl.get().draw(encoderEpoch);
         });
         hookGl(GLES20.class, "glDrawElements", p -> {
-            if ((int) p.args[1] > 0) gl.get().draw();
+            if ((int) p.args[1] > 0) gl.get().draw(encoderEpoch);
         });
         hookGl(EGL14.class, "eglSwapBuffers", p -> {
             GlRoute route = gl.get();
             if (!p.args[1].equals(route.window)) return;
-            if (Boolean.TRUE.equals(p.getResult()) && route.count > 0 && route.sample != null && route.sample.swaps < 3
-                    && take("gl_swap_programs")) {
+            if (Boolean.TRUE.equals(p.getResult()) && route.count > 0 && route.sample != null
+                    && route.sample.swaps < 3 && take("gl_swap_programs")) {
                 StringBuilder programs = new StringBuilder();
                 for (int i = 0; i < route.count; i++) {
                     if (i > 0) programs.append(',');
-                    programs.append(route.drawn[i]).append('/')
-                            .append(route.defaultFramebufferObserved[i] ? "default" : "unknown")
-                            .append('/').append(route.lowLightAtDraw[i]);
+                    programs.append(route.drawn[i]).append('/').append(route.lowLightAtDraw[i]);
                 }
-                line("gl_swap_programs egl_surface=" + id(p.args[1])
-                        + " context=" + id(route.context) + " programs=" + programs
+                line("gl_swap_programs egl_surface=" + eglWindows.getOrDefault(route.window, "-")
+                        + " context=" + id(route.context) + " framebuffer=0"
+                        + " encoder_epoch=" + route.sample.epoch + " programs=" + programs
                         + " truncated=" + route.truncated);
                 route.sample.swaps++;
             }
@@ -388,12 +373,16 @@ final class PipelineAudit {
             line("encoder_config codec=" + id(p.thisObject) + " mime=" + mime + numericFormat(f));
         });
         hook(MediaCodec.class, "createInputSurface", "encoder_surface", p -> {
-            if (videoEncoders.containsKey(p.thisObject) && p.getResult() instanceof Surface s)
+            if (videoEncoders.containsKey(p.thisObject) && p.getResult() instanceof Surface s) {
+                if (snapchat) encoderEpoch = SystemClock.elapsedRealtimeNanos();
                 line("encoder_surface codec=" + id(p.thisObject) + " " + describeSurface(s));
+            }
         });
         hook(MediaCodec.class, "setInputSurface", "encoder_set_surface", p -> {
-            if (videoEncoders.containsKey(p.thisObject) && p.args.length == 1 && p.args[0] instanceof Surface s)
+            if (videoEncoders.containsKey(p.thisObject) && p.args.length == 1 && p.args[0] instanceof Surface s) {
+                if (snapchat) encoderEpoch = SystemClock.elapsedRealtimeNanos();
                 line("encoder_surface codec=" + id(p.thisObject) + " " + describeSurface(s));
+            }
         });
         hook(MediaCodec.class, "getOutputFormat", "encoder_format", p -> {
             if (videoEncoders.containsKey(p.thisObject) && p.getResult() instanceof MediaFormat f)
@@ -401,9 +390,12 @@ final class PipelineAudit {
         });
 
         hook(EGL14.class, "eglCreateWindowSurface", "egl_window", p -> {
-            if (p.args.length >= 3 && p.args[2] instanceof Surface s)
+            if (p.args.length >= 3 && p.args[2] instanceof Surface s) {
+                if (snapchat && p.getResult() instanceof EGLSurface window
+                        && !EGL14.EGL_NO_SURFACE.equals(window))
+                    eglWindows.put(window, id(window));
                 line("egl_window egl_surface=" + id(p.getResult()) + " " + describeSurface(s));
-            else if (p.args.length >= 3 && p.args[2] instanceof SurfaceTexture t)
+            } else if (p.args.length >= 3 && p.args[2] instanceof SurfaceTexture t)
                 line("egl_window egl_surface=" + id(p.getResult()) + " texture=" + id(t));
         });
         if (snapchat) installGlRoute();
@@ -417,10 +409,6 @@ final class PipelineAudit {
         });
         hook(GLES20.class, "glLinkProgram", "shader_link", p -> {
             if (p.args.length != 1 || !(p.args[0] instanceof Integer program)) return;
-            if (snapchat) {
-                gl.get().lowLightLocations.remove(program);
-                gl.get().lowLightValues.remove(program);
-            }
             line("shader_link_called program=" + program + glContext());
         });
 
