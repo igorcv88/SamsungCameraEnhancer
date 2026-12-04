@@ -424,7 +424,10 @@ final class PipelineAudit {
             line("shader_link_called program=" + program + glContext());
         });
 
-        if (!snapchat) installSamsungEffectRoute();
+        if (!snapchat) {
+            installSamsungEffectRoute("SecEffectProcessor");
+            installSamsungEffectRoute("SecMultiProcessor");
+        }
         // The class is confirmed active by the R7 SDK logs. Hook only fixed
         // method names if present; no guesses at obfuscated/native methods.
         try {
@@ -451,14 +454,15 @@ final class PipelineAudit {
         } catch (Throwable e) { line("sdk_route_unavailable error=" + e.getClass().getSimpleName()); }
         line("ready");
     }
-    private void installSamsungEffectRoute() {
+    private void installSamsungEffectRoute(String processor) {
         try {
             Class<?> effect = Class.forName(
-                    "com.samsung.android.camera.effect.SecEffectProcessor", false, loader);
+                    "com.samsung.android.camera.effect." + processor, false, loader);
             for (String name : new String[]{"setInputSurface", "setOutputSurface",
                     "setRecordingSurface", "start", "stop"}) {
-                hook(effect, name, "effect_" + name, p -> {
-                    String detail = "samsung_effect method=" + name + " instance=" + id(p.thisObject);
+                hook(effect, name, "effect_" + processor + "_" + name, p -> {
+                    String detail = "samsung_effect processor=" + processor + " method=" + name
+                            + " instance=" + id(p.thisObject);
                     for (int i = 0; i < p.args.length; i++) {
                         if (p.args[i] instanceof Surface surface)
                             detail += " arg" + i + "_" + describeSurface(surface);
@@ -470,7 +474,8 @@ final class PipelineAudit {
                 });
             }
         } catch (Throwable e) {
-            line("samsung_effect_unavailable error=" + e.getClass().getSimpleName());
+            line("samsung_effect_unavailable processor=" + processor
+                    + " error=" + e.getClass().getSimpleName());
         }
     }
 
