@@ -526,7 +526,8 @@ final class FrontVideoExperiment {
                 caps.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES))) return null;
         var outputs = new ArrayList<OutputConfiguration>(stock.getOutputConfigurations().size());
         for (OutputConfiguration output : stock.getOutputConfigurations()) {
-            if (output.getSurface() == recording) {
+            if (output.getStreamUseCase() == FrontVideoPolicy.OBSERVED_UHD_RECORD_USE_CASE
+                    && output.getSurface() == recording) {
                 OutputConfiguration replacement = copyOutput.newInstance(output);
                 if (replacement.getSurface() != recording) return null;
                 replacement.setStreamUseCase(FrontVideoPolicy.VIDEO_RECORD_USE_CASE);
