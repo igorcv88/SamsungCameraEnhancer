@@ -289,12 +289,15 @@ final class FrontVideoExperiment {
                     if (copyOutput != null) {
                         SessionConfiguration experimental = recordingUseCaseSession(session, recordingSurface, config.device);
                         if (experimental == null) {
-                            event("stream_probe_skipped_unsupported_configuration", config.generation);
-                            return;
+                            // A rejected alternative is not a reason to lose the validated
+                            // late client/fixed-AE baseline. Keep the stock outputs and
+                            // arm the normal late request path below.
+                            event("stream_probe_skipped_unsupported_configuration fallback=tardio1", config.generation);
+                        } else {
+                            p.args[0] = experimental;
+                            event("stream_probe_requested use_case=" + FrontVideoPolicy.VIDEO_RECORD_USE_CASE,
+                                    config.generation);
                         }
-                        p.args[0] = experimental;
-                        event("stream_probe_requested use_case=" + FrontVideoPolicy.VIDEO_RECORD_USE_CASE,
-                                config.generation);
                     }
                     if (config.experimentalParameters != null) {
                         XposedBridge.invokeOriginalMethod(applyParameters, config.core,
