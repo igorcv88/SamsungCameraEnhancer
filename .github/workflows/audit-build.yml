@@ -1,10 +1,10 @@
 name: PR checks and signed APK
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
-  workflow_dispatch:
+    branches: [main]
+    types: [opened, synchronize, reopened]
 concurrency:
-  group: sce-ci-${{ github.event.pull_request.number || github.ref }}
+  group: sce-ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 permissions:
   contents: read

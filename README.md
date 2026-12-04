@@ -97,7 +97,7 @@ gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease -PSNAP_EXPERIMENT=true
 ```
 
-The PR workflow builds both APK variants, runs unit tests and lint, then signs and verifies owner PR artifacts with 24-hour retention. Main releases publish the primary SamsungCameraEnhancer APK, checksum and build provenance. Signing uses repository Actions secrets; no debug-signing fallback is used.
+The PR workflow builds both APK variants when a PR targeting main opens, receives commits or reopens, runs unit tests and lint, then signs and verifies owner PR artifacts with 24-hour retention. New runs for the same PR cancel superseded runs. The release workflow runs its publishing job only when a PR is merged into main, checks out the exact merged commit from main, and cancels superseded release jobs. Direct pushes, draft status changes and PR description edits do not start new builds. Releases publish the primary SamsungCameraEnhancer APK, checksum and build provenance. Signing uses repository Actions secrets; no debug-signing fallback is used.
 
 ## Repository layout
 
