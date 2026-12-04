@@ -1,10 +1,13 @@
 package com.igorcv88.samsungcameraenhancer;
 
+import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
+import android.hardware.HardwareBuffer;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
+import android.media.Image;
 import android.media.ImageReader;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
@@ -12,6 +15,7 @@ import android.media.MediaRecorder;
 import android.opengl.EGL14;
 import android.opengl.EGLContext;
 import android.opengl.EGLSurface;
+import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
 import android.os.Build;
 import android.os.SystemClock;
@@ -31,7 +35,7 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
 /**
- * R9 read-only topology observer. No frame readback or writes,
+ * R10 read-only topology observer. No frame readback or writes,
  * source dumps, native pointers, or arbitrary argument serialization.
  * IDs are Java object identity hashes within a process, not native handles.
  */
@@ -41,6 +45,9 @@ final class PipelineAudit {
     private final ThreadLocal<GlRoute> gl = ThreadLocal.withInitial(GlRoute::new);
     private final Map<EGLSurface, String> eglWindows = Collections.synchronizedMap(new HashMap<>());
     private volatile long encoderEpoch;
+    private final Map<HardwareBuffer, String> cameraBuffers =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private final AuditPolicy.Sampler imageSample = new AuditPolicy.Sampler(350, 96);
     private final ClassLoader loader;
     private final Map<String, AuditPolicy.Sampler> budgets = new ConcurrentHashMap<>();
     private final Map<Object, Boolean> videoEncoders = Collections.synchronizedMap(new WeakHashMap<>());
@@ -149,6 +156,8 @@ final class PipelineAudit {
         final int[] query = new int[1];
         final int[] drawn = new int[8];
         final int[] lowLightAtDraw = new int[8];
+        final int[] oesAtDraw = new int[8];
+        Boolean externalTextureSupported;
         final ArrayList<WindowSample> windows = new ArrayList<>();
         WindowSample sample;
         int count;
@@ -193,15 +202,38 @@ final class PipelineAudit {
             query[0] = -1;
             if (location >= 0) GLES20.glGetUniformiv(program, location, query, 0);
             int lowLight = query[0];
+            int oes = externalTexture(program);
             for (int i = 0; i < count; i++) {
-                if (drawn[i] == program && lowLightAtDraw[i] == lowLight) return;
+                if (drawn[i] == program && lowLightAtDraw[i] == lowLight && oesAtDraw[i] == oes) return;
             }
             if (count == drawn.length) {
                 truncated = true;
             } else {
                 drawn[count] = program;
-                lowLightAtDraw[count++] = lowLight;
+                lowLightAtDraw[count] = lowLight;
+                oesAtDraw[count++] = oes;
             }
+        }
+
+        private int externalTexture(int program) {
+            if (externalTextureSupported == null) {
+                String extensions = GLES20.glGetString(GLES20.GL_EXTENSIONS);
+                externalTextureSupported = extensions != null
+                        && (" " + extensions + " ").contains(" GL_OES_EGL_image_external ");
+            }
+            if (!externalTextureSupported) return -1;
+            int sampler = GLES20.glGetUniformLocation(program, "sVideoTexture");
+            if (sampler < 0) return -1;
+            query[0] = -1;
+            GLES20.glGetUniformiv(program, sampler, query, 0);
+            int unit = query[0];
+            query[0] = 0;
+            GLES20.glGetIntegerv(GLES20.GL_ACTIVE_TEXTURE, query, 0);
+            if (unit < 0 || query[0] - GLES20.GL_TEXTURE0 != unit) return -1;
+            // Reading the already active unit avoids changing application GL state.
+            query[0] = -1;
+            GLES20.glGetIntegerv(GLES11Ext.GL_TEXTURE_BINDING_EXTERNAL_OES, query, 0);
+            return query[0];
         }
     }
 
@@ -246,6 +278,7 @@ final class PipelineAudit {
             boolean windowChanged = !window.equals(route.window);
             if (!contextChanged && !windowChanged) return;
             route.context = context;
+            if (contextChanged) route.externalTextureSupported = null;
             if (windowChanged) {
                 route.window = window;
                 route.selectWindow(window);
@@ -265,14 +298,19 @@ final class PipelineAudit {
             if (Boolean.TRUE.equals(p.getResult()) && route.count > 0 && route.sample != null
                     && route.sample.swaps < 3 && take("gl_swap_programs")) {
                 StringBuilder programs = new StringBuilder();
+                StringBuilder oes = new StringBuilder();
                 for (int i = 0; i < route.count; i++) {
-                    if (i > 0) programs.append(',');
+                    if (i > 0) {
+                        programs.append(',');
+                        oes.append(',');
+                    }
                     programs.append(route.drawn[i]).append('/').append(route.lowLightAtDraw[i]);
+                    oes.append(route.oesAtDraw[i]);
                 }
                 line("gl_swap_programs egl_surface=" + eglWindows.getOrDefault(route.window, "-")
                         + " context=" + id(route.context) + " framebuffer=0"
                         + " encoder_epoch=" + route.sample.epoch + " programs=" + programs
-                        + " truncated=" + route.truncated);
+                        + " oes_textures=" + oes + " truncated=" + route.truncated);
                 route.sample.swaps++;
             }
             route.count = 0;
@@ -285,7 +323,7 @@ final class PipelineAudit {
     }
 
     private void install() {
-        line("start observer=R9 surface_size=" + (surfaceSize != null)
+        line("start observer=R10 surface_size=" + (surfaceSize != null)
                 + " surface_format=" + (surfaceFormat != null)
                 + " surface_dataspace=" + (surfaceDataspace != null));
         try {
@@ -398,7 +436,10 @@ final class PipelineAudit {
             } else if (p.args.length >= 3 && p.args[2] instanceof SurfaceTexture t)
                 line("egl_window egl_surface=" + id(p.getResult()) + " texture=" + id(t));
         });
-        if (snapchat) installGlRoute();
+        if (snapchat) {
+            installGlRoute();
+            installSnapTextureImport();
+        }
         hook(GLES20.class, "glShaderSource", "shader_source", p -> {
             if (p.args.length == 2 && p.args[0] instanceof Integer shader && p.args[1] instanceof String source)
                 line("shader_source shader=" + shader + glContext() + " " + PipelineAuditPolicy.shaderSummary(source));
@@ -442,6 +483,43 @@ final class PipelineAudit {
         } catch (Throwable e) { line("sdk_route_unavailable error=" + e.getClass().getSimpleName()); }
         line("ready");
     }
+    private void installSnapTextureImport() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        try {
+            Class<?> importer = Class.forName(
+                    "com.snapchat.client.snap_egl_ext.SnapEglExt$CppProxy", false, loader);
+            Class<?> surfaceImage = Class.forName("android.media.ImageReader$SurfaceImage");
+            Method getReader = surfaceImage.getDeclaredMethod("getReader");
+            getReader.setAccessible(true);
+            hookGl(surfaceImage, "getHardwareBuffer", p -> {
+                if (!(p.thisObject instanceof Image image)
+                        || !(p.getResult() instanceof HardwareBuffer buffer)
+                        || image.getFormat() != ImageFormat.PRIVATE
+                        || !imageSample.take(SystemClock.elapsedRealtime())) return;
+                if (!(getReader.invoke(image) instanceof ImageReader reader)
+                        || reader.getImageFormat() != ImageFormat.PRIVATE) return;
+                cameraBuffers.put(buffer, "reader=" + id(reader) + " image=" + id(image)
+                        + " buffer=" + id(buffer) + " timestamp_ns=" + image.getTimestamp()
+                        + " image_dataspace=" + image.getDataSpace()
+                        + " hardware_format=" + buffer.getFormat() + " width=" + buffer.getWidth()
+                        + " height=" + buffer.getHeight());
+            });
+            hookGl(importer, "bindToTexture", p -> {
+                if (!(p.args[0] instanceof HardwareBuffer buffer)
+                        || !(p.args[1] instanceof Integer texture)
+                        || !(p.getResult() instanceof Long result) || result == 0) return;
+                String origin = cameraBuffers.remove(buffer);
+                if (origin == null) return;
+                EGLContext current = EGL14.eglGetCurrentContext();
+                GlRoute route = gl.get();
+                String context = current.equals(route.context) ? id(route.context) : "-";
+                line("snap_texture_import context=" + context + " texture=" + texture + " " + origin);
+            });
+        } catch (Throwable e) {
+            line("snap_texture_import_unavailable error=" + e.getClass().getSimpleName());
+        }
+    }
+
     private void installSamsungEffectRoute(String processor) {
         try {
             Class<?> effect = Class.forName(
