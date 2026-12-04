@@ -3,6 +3,7 @@ package com.igorcv88.samsungcameraenhancer;
 import android.app.Application;
 import android.content.Context;
 import android.graphics.ColorSpace;
+import java.util.concurrent.Executor;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
@@ -45,6 +46,7 @@ final class FrontVideoExperiment {
     private static final String GENERATION = "sce_isp_generation";
     private static final Range<Integer> FIXED_60 = new Range<>(FrontVideoPolicy.TARGET_FPS, FrontVideoPolicy.TARGET_FPS);
     private static final String ATTEMPT = "sce_isp_attempt";
+    private static final String LATE_ACTIVE = "sce_isp_late_active_generation";
     private static final String INTENT_SURFACE = "sce_intent_probe_surface";
 
     static void installAfterAttach(ClassLoader loader) {
@@ -91,7 +93,8 @@ final class FrontVideoExperiment {
     private final AtomicLong generations = new AtomicLong();
     private final AuditPolicy.Sampler logs = new AuditPolicy.Sampler(0, 48);
     private final AuditPolicy.Sampler errors = new AuditPolicy.Sampler(0, 12);
-    private final Method configure, applyParameters, createSession, configured, repeatingBurst;
+    private final Method configure, applyParameters, createSession, configured, repeatingBurst, submitRequest;
+    private final Field sessionColorSpace;
     private final Method capability, facing, setMetadata, surfaceSize;
     private final Field frameworkDevice, previewBuilders, outputs, parameterString, logicalMetadata;
     private final Constructor<?> copyRequest, cameraParameters;
@@ -152,9 +155,27 @@ final class FrontVideoExperiment {
         if (profile == FrontVideoPolicy.Profile.ISP_RECORD_USE_CASE) {
             copyOutput = OutputConfiguration.class.getDeclaredConstructor(OutputConfiguration.class);
             copyOutput.setAccessible(true);
+            sessionColorSpace = field(SessionConfiguration.class, "mColorSpace", int.class);
         } else {
             copyOutput = null;
+            sessionColorSpace = null;
         }
+        // AOSP/One UI use one submitCaptureRequest(List, callback, executor, repeating)
+        // boundary. Restrict the fix to non-repeating requests in an armed video generation.
+        Method submit = null;
+        for (Method member : impl.getDeclaredMethods()) {
+            Class<?>[] args = member.getParameterTypes();
+            if ("submitCaptureRequest".equals(member.getName()) && member.getReturnType() == int.class
+                    && args.length == 4 && args[0] == List.class
+                    && args[3] == boolean.class
+                    && (args[2] == Executor.class || args[2] == Handler.class)) {
+                if (submit != null) throw new NoSuchMethodException("ambiguous submitCaptureRequest");
+                submit = member;
+            }
+        }
+        if (submit == null) throw new NoSuchMethodException("submitCaptureRequest");
+        submit.setAccessible(true);
+        submitRequest = submit;
         capability = method(device, "j", caps);
         facing = method(caps, "d", Integer.class);
         setMetadata = method(metadata, "set", void.class, CaptureRequest.Key.class, Object.class);
@@ -186,6 +207,7 @@ final class FrontVideoExperiment {
             hooks.add(XposedBridge.hookMethod(createSession, sessionHook()));
             hooks.add(XposedBridge.hookMethod(configured, configuredHook()));
             hooks.add(XposedBridge.hookMethod(repeatingBurst, repeatingHook()));
+            hooks.add(XposedBridge.hookMethod(submitRequest, singleRequestHook()));
         } catch (RuntimeException | LinkageError e) {
             for (var hook : hooks) hook.unhook();
             throw e;
@@ -236,6 +258,7 @@ final class FrontVideoExperiment {
                     if (!(frameworkDevice.get(p.thisObject) instanceof CameraDevice device)
                             || !"1".equals(device.getId())) return;
                     XposedHelpers.removeAdditionalInstanceField(device, GENERATION);
+                    XposedHelpers.removeAdditionalInstanceField(device, LATE_ACTIVE);
                     boolean eligible = p.args[1] instanceof Enum<?> sessionMode
                             && "DEFAULT".equals(sessionMode.name())
                             && Integer.valueOf(CameraCharacteristics.LENS_FACING_FRONT)
@@ -448,6 +471,11 @@ final class FrontVideoExperiment {
                     event("burst_dispatch_failed stage=" + stage, id);
                 } else {
                     CaptureRequest sent = (CaptureRequest) ((List<?>) p.args[0]).get(0);
+                    if (profile.clientInRepeatingOnly && profile.requestModeFor(false) == 3
+                            && Integer.valueOf(4).equals(sent.get(client))
+                            && p.thisObject instanceof CameraCaptureSession session
+                            && id.equals(XposedHelpers.getAdditionalInstanceField(session.getDevice(), GENERATION)))
+                        XposedHelpers.setAdditionalInstanceField(session.getDevice(), LATE_ACTIVE, id);
                     event("burst_submitted stage=" + stage + " sequence=" + p.getResult()
                             + " client=" + sent.get(client) + " mode=" + sent.get(mode)
                             + " intent=" + sent.get(CaptureRequest.CONTROL_CAPTURE_INTENT)
@@ -460,6 +488,58 @@ final class FrontVideoExperiment {
                             + " edge=" + sent.get(CaptureRequest.EDGE_MODE)
                             + (light == null ? "" : " light=" + sent.get(light)), id);
                 }
+            }
+        };
+    }
+
+    private XC_MethodHook singleRequestHook() {
+        return new XC_MethodHook(XC_MethodHook.PRIORITY_LOWEST) {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (!profile.clientInRepeatingOnly || profile.requestModeFor(false) != 3
+                        || !(p.thisObject instanceof CameraDevice device) || !"1".equals(device.getId())
+                        || !Boolean.FALSE.equals(p.args[3])
+                        || !(p.args[0] instanceof List<?> requests) || requests.isEmpty()) return;
+                Object marker = XposedHelpers.getAdditionalInstanceField(device, LATE_ACTIVE);
+                if (!(marker instanceof Long id)
+                        || !id.equals(XposedHelpers.getAdditionalInstanceField(device, GENERATION))) return;
+                try {
+                    var copies = new ArrayList<CaptureRequest>(requests.size());
+                    for (Object item : requests) {
+                        if (!(item instanceof CaptureRequest stock) || stock.isReprocess()
+                                || !FrontVideoPolicy.isStockVideoRequest(stock.get(CaptureRequest.CONTROL_CAPTURE_INTENT),
+                                    stock.get(client), stock.get(mode))) return;
+                        Range<Integer> ae = stock.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
+                        if (ae == null || !FrontVideoPolicy.supportsStockAeCadence(false, ae.getLower(), ae.getUpper())
+                                || !FrontVideoPolicy.supportsStockVendorCadence(stock.get(recordMin), stock.get(recordMax))
+                                || !Integer.valueOf(CaptureRequest.CONTROL_AE_MODE_ON).equals(stock.get(CaptureRequest.CONTROL_AE_MODE))) return;
+                        // Copy the entire original trigger, including recordingTrigger,
+                        // targets, capture intent and all other metadata. Only align the
+                        // session-related values already applied to repeating requests.
+                        CaptureRequest copy = (CaptureRequest) copyRequest.newInstance(stock);
+                        Object settings = logicalMetadata.get(copy);
+                        if (settings == null || settings == logicalMetadata.get(stock)) return;
+                        setMetadata.invoke(settings, client, profile.client);
+                        if (profile.changesCadence(false))
+                            setMetadata.invoke(settings, CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, FIXED_60);
+                        if (profile.changesVendorMinimum(false))
+                            setMetadata.invoke(settings, recordMin, FrontVideoPolicy.TARGET_FPS);
+                        if (!Integer.valueOf(profile.client).equals(copy.get(client))
+                                || (profile.changesCadence(false) && !FIXED_60.equals(copy.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)))
+                                || (profile.changesVendorMinimum(false)
+                                    && !Integer.valueOf(FrontVideoPolicy.TARGET_FPS).equals(copy.get(recordMin)))) return;
+                        copies.add(copy);
+                    }
+                    p.args[0] = copies;
+                    p.setObjectExtra(ATTEMPT, id);
+                } catch (Exception | LinkageError e) {
+                    failure("single_request_alignment_skipped", e);
+                }
+            }
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.getObjectExtra(ATTEMPT) instanceof Long id)
+                    event("single_request_aligned success=" + !p.hasThrowable()
+                            + " count=" + ((List<?>) p.args[0]).size()
+                            + " client=" + profile.client + " sequence=" + (p.hasThrowable() ? "failed" : p.getResult()), id);
             }
         };
     }
@@ -638,7 +718,11 @@ final class FrontVideoExperiment {
         var experimental = new SessionConfiguration(stock.getSessionType(), outputs,
                 stock.getExecutor(), stock.getStateCallback());
         experimental.setSessionParameters(stock.getSessionParameters());
-        if (namedColor != null) experimental.setColorSpace(namedColor);
+        // AOSP's setter propagates the session value into every output.
+        // Samsung's original outputs deliberately have color_space=-1 even
+        // with an SRGB session. Preserve the raw session field without
+        // re-running that propagation on the copied outputs.
+        sessionColorSpace.setInt(experimental, sessionColorSpace.getInt(stock));
         if (!java.util.Objects.equals(originalColor, experimental.getColorSpace())) {
             event("stream_probe_blocked reason=session_color_space_mismatch", generation);
             return null;
