@@ -1,0 +1,21 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="com.snapchat.android" />
+    </queries>
+    <application android:label="Snapchat Capture Experiment" android:allowBackup="false"
+        android:supportsRtl="true" android:theme="@android:style/Theme.Material.NoActionBar">
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data android:name="xposedminversion" android:value="82" />
+        <meta-data android:name="xposeddescription" android:value="Snapchat front camera stabilization and cadence experiment" />
+        <meta-data android:name="xposedscope" android:resource="@array/snap_xposed_scope" />
+        <provider android:name=".SnapProfile$Provider"
+            android:authorities="${applicationId}.profile"
+            android:exported="true" android:grantUriPermissions="false" />
+        <activity android:name=".SnapProfile$Picker" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

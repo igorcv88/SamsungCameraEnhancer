@@ -29,7 +29,7 @@ fi
 "$BT/zipalign" -c -P 16 4 "$OUTPUT_APK"
 badging="$("$BT/aapt" dump badging "$OUTPUT_APK")"
 package_line="${badging%%$'\n'*}"
-[[ "$package_line" == *"name='com.igorcv88.samsungcameraenhancer'"* ]]
+[[ "$package_line" == *"name='${EXPECTED_PACKAGE:-com.igorcv88.samsungcameraenhancer}'"* ]]
 [[ "$package_line" == *"versionCode='$EXPECTED_VERSION_CODE'"* ]]
 [[ "$package_line" == *"versionName='$EXPECTED_VERSION_NAME'"* ]]
 (
