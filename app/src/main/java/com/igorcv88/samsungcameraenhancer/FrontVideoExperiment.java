@@ -678,8 +678,8 @@ final class FrontVideoExperiment {
                 return null;
             }
         }
-        jpeg.setStreamUseCase(FrontVideoPolicy.STILL_CAPTURE_USE_CASE);
-        yuv.setStreamUseCase(FrontVideoPolicy.STILL_CAPTURE_USE_CASE);
+        jpeg.setStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_STILL_CAPTURE);
+        yuv.setStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_STILL_CAPTURE);
         if (jpeg.getStreamUseCase() != FrontVideoPolicy.STILL_CAPTURE_USE_CASE
                 || yuv.getStreamUseCase() != FrontVideoPolicy.STILL_CAPTURE_USE_CASE)
             throw new IllegalStateException("photo_stream_use_case_not_written");
