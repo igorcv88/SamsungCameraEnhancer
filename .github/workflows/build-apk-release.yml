@@ -95,4 +95,4 @@ jobs:
           gh release create "$TAG_NAME" release/*.apk release/*.sha256 release/build-info.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "SamsungCameraEnhancer $TAG_NAME" --generate-notes "${notes[@]}" \
-            --notes "Experimental front-camera ISP profiles; color parity with Snapchat and physical stabilization are not yet validated."
+            --notes "Native front-camera Mode 2 processing for the supported Galaxy S25 Ultra build. See README for tested scope, experimental profiles and limitations."
