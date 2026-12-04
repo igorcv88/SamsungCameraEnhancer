@@ -1,5 +1,6 @@
 package com.igorcv88.samsungcameraenhancer;
 
+import android.annotation.SuppressLint;
 import android.app.Application;
 import android.content.Context;
 import android.graphics.ImageFormat;
@@ -179,14 +180,21 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
                 }));
     }
 
+    // This is an opt-in LSPosed hook, not an ordinary SDK client. The exact
+    // device/firmware/APK guard precedes install(), and failure to resolve any
+    // member leaves mutationsReady false. Keep the exception local to the
+    // two intentionally private Camera2 metadata members.
+    @SuppressLint("SoonBlockedPrivateApi")
     private void resolveCaptureRequests() throws Exception {
         Class<?> metadata = Class.forName("android.hardware.camera2.impl.CameraMetadataNative");
         requestCopy = CaptureRequest.class.getDeclaredConstructor(CaptureRequest.class);
         requestCopy.setAccessible(true);
         logicalSettings = CaptureRequest.class.getDeclaredField("mLogicalCameraSettings");
+        if (logicalSettings.getType() != metadata) throw new IllegalStateException("logical_metadata");
         logicalSettings.setAccessible(true);
         requestTargets = accessibleMethod(CaptureRequest.class, "getTargets");
         setMetadata = metadata.getDeclaredMethod("set", CaptureRequest.Key.class, Object.class);
+        if (setMetadata.getReturnType() != void.class) throw new IllegalStateException("metadata_setter");
         setMetadata.setAccessible(true);
         settingsBuilder = Class.forName("y1b", false, loader).getDeclaredField("c");
         settingsBuilder.setAccessible(true);
