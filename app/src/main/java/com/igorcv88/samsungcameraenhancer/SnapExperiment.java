@@ -266,13 +266,20 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         config.setSessionParameters(changed);
         boolean dispatch = false;
         try {
+            // The R1 physical session rejected fixed AE in its initial
+            // parameters. Preserve the admitted stock topology and test
+            // fixed AE only after onConfigured, as a separate late probe.
+            boolean lateOnly = false;
             try {
                 if (!device.isSessionConfigurationSupported(config)) {
-                    log("fps_session_skipped reason=combination_rejected");
-                    return;
+                    config.setSessionParameters(stock);
+                    lateOnly = true;
+                    log("fps_session_initial_rejected fallback=late_only");
                 }
             } catch (UnsupportedOperationException e) {
-                log("fps_session_query_unavailable");
+                config.setSessionParameters(stock);
+                lateOnly = true;
+                log("fps_session_query_unavailable fallback=late_only");
             }
             SessionArm proposed = new SessionArm(device, candidate);
             latestCandidate = proposed;
@@ -280,7 +287,9 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
             p.setObjectExtra("candidate", proposed);
             p.setObjectExtra("stock", stock);
             dispatch = true;
-            log("fps_session_requested ae=60,60 private=1920x1080 outputs=" + config.getOutputConfigurations().size());
+            log("fps_session_requested phase=" + (lateOnly ? "late_only" : "initial_and_late")
+                    + " ae=" + (lateOnly ? stock.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE) : RANGE_60)
+                    + " private=1920x1080 outputs=" + config.getOutputConfigurations().size());
         } finally {
             if (!dispatch) config.setSessionParameters(stock);
         }
