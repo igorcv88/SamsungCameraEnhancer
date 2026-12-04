@@ -16,4 +16,5 @@
     <string name="front_video_preferences_unavailable">Não foi possível abrir as preferências locais. Consulte os logs SCEAudit.</string>
     <string name="front_video_restart">Force a parada da Câmera Samsung para aplicar.</string>
     <string name="front_video_save_failed">Não foi possível salvar a opção.</string>
+    <string name="profile_isp_preview_intent">ISP experimental · Intent de prévia + Tardio 1 (UHD60)</string>
 </resources>

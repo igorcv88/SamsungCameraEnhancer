@@ -5,7 +5,7 @@ final class FrontVideoPolicy {
     static final String MODULE = "com.igorcv88.samsungcameraenhancer";
     static final String PREFS = "front_video";
     static final String PROFILE = "isp_profile";
-    static final String VERSION = "0.6.0-color-probes";
+    static final String VERSION = "0.7.0-intent-probe";
     static final String CLIENT = "samsung.android.control.cameraClient";
     static final String MODE = "samsung.android.control.shootingMode";
     static final String LIGHT = "samsung.android.control.lightConditionEnableMode";
@@ -14,7 +14,7 @@ final class FrontVideoPolicy {
     static final int TARGET_FPS = 60;
 
     enum Cadence { NATIVE, FIXED_AE, FIXED_AE_AND_VENDOR }
-    enum ColorProbe { NONE, LIGHT_CONDITION, AE_BIAS, HIGH_QUALITY }
+    enum ColorProbe { NONE, LIGHT_CONDITION, AE_BIAS, HIGH_QUALITY, CAPTURE_INTENT }
 
     enum Profile {
         STOCK("stock", 0, 3),
@@ -26,6 +26,7 @@ final class FrontVideoPolicy {
         COLOR_LIGHT("color_light", 4, 3, Cadence.FIXED_AE, true, ColorProbe.LIGHT_CONDITION),
         COLOR_EXPOSURE("color_exposure", 4, 3, Cadence.FIXED_AE, true, ColorProbe.AE_BIAS),
         COLOR_HQ("color_hq", 4, 3, Cadence.FIXED_AE, true, ColorProbe.HIGH_QUALITY),
+        ISP_PREVIEW_INTENT("isp_preview_intent", 4, 3, Cadence.FIXED_AE, true, ColorProbe.CAPTURE_INTENT),
         CLIENT("client", 4, 3),
         MODE("mode", 0, 1),
         BOTH("both", 4, 1);
@@ -141,6 +142,19 @@ final class FrontVideoPolicy {
     static boolean supportsStockVendorCadence(Integer minimum, Integer maximum) {
         return maximum != null && maximum == TARGET_FPS
                 && minimum != null && (minimum == 15 || minimum == TARGET_FPS);
+    }
+
+    // Camera2 PREVIEW (1) and VIDEO_RECORD (3) are the values verified in R9/R10.
+    static Integer captureIntentFor(Profile profile, boolean session, Integer stockIntent) {
+        if (profile.colorFor(session) == ColorProbe.CAPTURE_INTENT && Integer.valueOf(3).equals(stockIntent))
+            return 1;
+        return stockIntent;
+    }
+
+    static final long OBSERVED_UHD_RECORD_USE_CASE = 0x410000L;
+
+    static boolean isUhdRecordingSize(int width, int height) {
+        return width == 3840 && height == 2160;
     }
 
     static boolean isStockVideoRequest(Integer intent, Integer client, Integer mode) {

@@ -43,6 +43,7 @@ public final class MainActivity extends Activity {
                 case COLOR_LIGHT -> R.string.profile_color_light;
                 case COLOR_EXPOSURE -> R.string.profile_color_exposure;
                 case COLOR_HQ -> R.string.profile_color_hq;
+                case ISP_PREVIEW_INTENT -> R.string.profile_isp_preview_intent;
                 case CLIENT -> R.string.profile_client;
                 case MODE -> R.string.profile_mode;
                 case BOTH -> R.string.profile_both;

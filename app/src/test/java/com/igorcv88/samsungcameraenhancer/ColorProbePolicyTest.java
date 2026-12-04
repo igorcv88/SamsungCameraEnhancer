@@ -27,6 +27,29 @@ public final class ColorProbePolicyTest {
         assertEquals(FrontVideoPolicy.ColorProbe.HIGH_QUALITY, arms[2].colorFor(false));
     }
 
+    @Test public void previewIntentIsOptInAndLateOnly() {
+        var arm = FrontVideoPolicy.Profile.ISP_PREVIEW_INTENT;
+        var baseline = FrontVideoPolicy.Profile.CLIENT_REPEAT_FIXED;
+        assertEquals(arm, FrontVideoPolicy.Profile.fromSetting("isp_preview_intent"));
+        assertEquals(baseline.cadence, arm.cadence);
+        assertEquals(baseline.mode, arm.mode);
+        assertEquals(baseline.clientFor(false), arm.clientFor(false));
+        assertEquals(baseline.clientFor(true), arm.clientFor(true));
+        assertFalse(arm.changesCadence(true));
+        assertFalse(arm.changesVendorMinimum(false));
+        assertEquals(Integer.valueOf(3), FrontVideoPolicy.captureIntentFor(arm, true, 3));
+        assertEquals(Integer.valueOf(1), FrontVideoPolicy.captureIntentFor(arm, false, 3));
+        assertEquals(Integer.valueOf(1), FrontVideoPolicy.captureIntentFor(arm, false, 1));
+        assertEquals(Integer.valueOf(3), FrontVideoPolicy.captureIntentFor(baseline, false, 3));
+        assertNull(FrontVideoPolicy.captureIntentFor(arm, false, null));
+    }
+
+    @Test public void intentArmRequiresObservedUhdOutputSignature() {
+        assertEquals(0x410000L, FrontVideoPolicy.OBSERVED_UHD_RECORD_USE_CASE);
+        assertTrue(FrontVideoPolicy.isUhdRecordingSize(3840, 2160));
+        assertFalse(FrontVideoPolicy.isUhdRecordingSize(1920, 1080));
+    }
+
     @Test public void exposureUsesAdvertisedStepsAndBounds() {
         assertEquals(Integer.valueOf(2), FrontVideoPolicy.exposureProbeSteps(0, false, 1.0/3, -6, 6));
         assertEquals(Integer.valueOf(2), FrontVideoPolicy.exposureProbeSteps(0, false, 0.5, -6, 6));
