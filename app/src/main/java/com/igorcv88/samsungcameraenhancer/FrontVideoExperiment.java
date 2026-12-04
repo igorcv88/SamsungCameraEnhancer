@@ -6,6 +6,7 @@ import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.DynamicRangeProfiles;
 import android.hardware.camera2.params.OutputConfiguration;
@@ -530,7 +531,7 @@ final class FrontVideoExperiment {
                     && output.getSurface() == recording) {
                 OutputConfiguration replacement = copyOutput.newInstance(output);
                 if (replacement.getSurface() != recording) return null;
-                replacement.setStreamUseCase(FrontVideoPolicy.VIDEO_RECORD_USE_CASE);
+                replacement.setStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD);
                 outputs.add(replacement);
             } else {
                 outputs.add(output);
