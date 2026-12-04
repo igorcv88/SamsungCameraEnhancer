@@ -39,7 +39,6 @@ public final class MainActivity extends Activity {
                 case CLIENT_REPEAT -> R.string.profile_client_repeat;
                 case CLIENT_SYNC -> R.string.profile_client_sync;
                 case CLIENT_REPEAT_FIXED -> R.string.profile_client_repeat_fixed;
-                case CLIENT_REPEAT_FIXED_PHOTO -> R.string.profile_client_repeat_fixed_photo;
                 case CLIENT_REPEAT_SYNC -> R.string.profile_client_repeat_sync;
                 case COLOR_LIGHT -> R.string.profile_color_light;
                 case COLOR_EXPOSURE -> R.string.profile_color_exposure;

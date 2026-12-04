@@ -49,7 +49,6 @@ final class FrontVideoExperiment {
     private static final String ATTEMPT = "sce_isp_attempt";
     private static final String LATE_ACTIVE = "sce_isp_late_active_generation";
     private static final String PHOTO_PREPARED = "sce_photo_prepared_generation";
-    private static final String PHOTO_ACTIVE = "sce_photo_active_generation";
     private static final String INTENT_SURFACE = "sce_intent_probe_surface";
 
     static void installAfterAttach(ClassLoader loader) {
@@ -98,7 +97,7 @@ final class FrontVideoExperiment {
     private final AuditPolicy.Sampler errors = new AuditPolicy.Sampler(0, 12);
     private final Method configure, applyParameters, createSession, configured, repeatingBurst, submitRequest;
     private final Field sessionColorSpace;
-    private final Method capability, facing, setMetadata, surfaceSize;
+    private final Method capability, facing, setMetadata, surfaceSize, surfaceFormat;
     private final Field frameworkDevice, previewBuilders, outputs, parameterString, logicalMetadata;
     private final Constructor<?> copyRequest, cameraParameters;
     private final Constructor<OutputConfiguration> copyOutput;
@@ -159,10 +158,12 @@ final class FrontVideoExperiment {
                 ? method(Class.forName("android.hardware.camera2.utils.SurfaceUtils"),
                         "getSurfaceSize", Size.class, Surface.class) : null;
         if (profile == FrontVideoPolicy.Profile.ISP_RECORD_USE_CASE) {
+            surfaceFormat = method(Class.forName("android.hardware.camera2.utils.SurfaceUtils"), "getSurfaceFormat", int.class, Surface.class);
             copyOutput = OutputConfiguration.class.getDeclaredConstructor(OutputConfiguration.class);
             copyOutput.setAccessible(true);
             sessionColorSpace = field(SessionConfiguration.class, "mColorSpace", int.class);
         } else {
+            surfaceFormat = null;
             copyOutput = null;
             sessionColorSpace = null;
         }
@@ -192,7 +193,7 @@ final class FrontVideoExperiment {
         logicalMetadata = field(CaptureRequest.class, "mLogicalCameraSettings", metadata);
         copyRequest = CaptureRequest.class.getDeclaredConstructor(CaptureRequest.class);
         copyRequest.setAccessible(true);
-        if (profile == FrontVideoPolicy.Profile.CLIENT_REPEAT_FIXED_PHOTO) {
+        if (profile == FrontVideoPolicy.Profile.ISP_RECORD_USE_CASE) {
             Class<?> configuration = Class.forName(CORE + "container.DeviceConfiguration", false, loader);
             Class<?> callback = Class.forName(CORE + "callback.MakerStateCallback", false, loader);
             for (String name : new String[]{"PhotoMakerBase", "VideoMakerBase"}) {
@@ -289,7 +290,6 @@ final class FrontVideoExperiment {
                     XposedHelpers.removeAdditionalInstanceField(device, GENERATION);
                     XposedHelpers.removeAdditionalInstanceField(device, LATE_ACTIVE);
                     XposedHelpers.removeAdditionalInstanceField(device, PHOTO_PREPARED);
-                    XposedHelpers.removeAdditionalInstanceField(device, PHOTO_ACTIVE);
                     boolean eligible = p.args[1] instanceof Enum<?> sessionMode
                             && "DEFAULT".equals(sessionMode.name())
                             && Integer.valueOf(CameraCharacteristics.LENS_FACING_FRONT)
@@ -319,16 +319,16 @@ final class FrontVideoExperiment {
                 try {
                     if (!config.eligible || p.args[0] == null || !logicalSdrOutputs(config.core)) return;
                     String stock = (String) parameterString.get(p.args[0]);
-                    if (profile == FrontVideoPolicy.Profile.CLIENT_REPEAT_FIXED_PHOTO) {
+                    if (profile == FrontVideoPolicy.Profile.ISP_RECORD_USE_CASE) {
                         String maker = makerByCore.get(config.core);
-                        if ((CORE + "maker.SelfiePhotoMaker").equals(maker)
+                        if (FrontVideoPolicy.normalFrontMaker(config.device.getId(), maker, true)
                                 && FrontVideoPolicy.isNormalPhotoParameters(stock)) {
                             config.photo = true;
                             config.prepared = true;
                             event("photo_prepared maker=SelfiePhotoMaker", config.generation);
                             return;
                         }
-                        if (!(CORE + "maker.VideoMaker").equals(maker)) {
+                        if (!FrontVideoPolicy.normalFrontMaker(config.device.getId(), maker, false)) {
                             event("normal_mode_skipped maker=" + maker, config.generation);
                             return;
                         }
@@ -379,22 +379,22 @@ final class FrontVideoExperiment {
                 CaptureRequest stock = session.getSessionParameters();
                 try {
                     if (config.photo) {
-                        if (session.getInputConfiguration() != null || stock == null
-                                || !Integer.valueOf(0).equals(stock.get(client))) {
-                            event("photo_session_skipped reason=stock_signature", config.generation);
+                        if (stock == null || !FrontVideoPolicy.isNormalPhotoRequest(
+                                stock.get(CaptureRequest.CONTROL_CAPTURE_INTENT), stock.get(client),
+                                stock.get(mode), stock.get(recordMax))) {
+                            event("photo_stream_blocked reason=stock_signature", config.generation);
                             return;
                         }
-                        CaptureRequest candidate = copyPhotoRequest(stock);
-                        if (candidate == null) {
-                            event("photo_session_skipped reason=stock_request", config.generation);
-                            return;
-                        }
-                        session.setSessionParameters(candidate);
+                        SessionConfiguration candidate = photoUseCaseSession(session, config.device, config.generation);
+                        if (candidate == null) return;
+                        // Preserve the original session parameters and *every* CaptureRequest
+                        // object. Core2 keeps a per-request map for the multi-picture capture.
+                        p.args[0] = candidate;
                         XposedHelpers.setAdditionalInstanceField(config.device, GENERATION, config.generation);
                         XposedHelpers.setAdditionalInstanceField(config.device, PHOTO_PREPARED, config.generation);
                         XposedHelpers.setAdditionalInstanceField(session.getStateCallback(), GENERATION, config.generation);
                         p.setObjectExtra(ATTEMPT, config);
-                        event("photo_session_requested client=4 mode=2 ae=" + candidate.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE), config.generation);
+                        event("photo_stream_requested use_case=2 client=0 mode=2 requests=original", config.generation);
                         return;
                     }
                     Surface recordingSurface = null;
@@ -474,9 +474,8 @@ final class FrontVideoExperiment {
                 if (generation instanceof Long id
                         && generation.equals(XposedHelpers.getAdditionalInstanceField(session.getDevice(), GENERATION))) {
                     if (id.equals(XposedHelpers.getAdditionalInstanceField(session.getDevice(), PHOTO_PREPARED))) {
-                        XposedHelpers.setAdditionalInstanceField(session.getDevice(), PHOTO_ACTIVE, id);
-                        XposedHelpers.setAdditionalInstanceField(session, GENERATION, id);
-                        event("photo_session_configured", id);
+                        // Deliberately do not arm the video repeating/single-request hooks.
+                        event("photo_stream_configured requests=original", id);
                         return;
                     }
                     if (surfaceSize != null) {
@@ -567,27 +566,6 @@ final class FrontVideoExperiment {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
                 if (!(p.thisObject instanceof CameraDevice device) || !"1".equals(device.getId())
                         || !(p.args[0] instanceof List<?> requests) || requests.isEmpty()) return;
-                Object photo = XposedHelpers.getAdditionalInstanceField(device, PHOTO_ACTIVE);
-                if (photo instanceof Long photoId
-                        && photoId.equals(XposedHelpers.getAdditionalInstanceField(device, GENERATION))) {
-                    try {
-                        var copies = new ArrayList<CaptureRequest>(requests.size());
-                        for (Object item : requests) {
-                            if (!(item instanceof CaptureRequest stock)) return;
-                            CaptureRequest candidate = copyPhotoRequest(stock);
-                            if (candidate == null) {
-                                event("photo_request_skipped intent=" + stock.get(CaptureRequest.CONTROL_CAPTURE_INTENT), photoId);
-                                return;
-                            }
-                            copies.add(candidate);
-                        }
-                        p.args[0] = copies;
-                        p.setObjectExtra("sce_photo_dispatch", photoId);
-                    } catch (Exception | LinkageError e) {
-                        failure("photo_request_unavailable", e);
-                    }
-                    return;
-                }
                 if (!profile.clientInRepeatingOnly || profile.requestModeFor(false) != 3
                         || !Boolean.FALSE.equals(p.args[3])) return;
                 Object marker = XposedHelpers.getAdditionalInstanceField(device, LATE_ACTIVE);
@@ -627,14 +605,6 @@ final class FrontVideoExperiment {
                 }
             }
             @Override protected void afterHookedMethod(MethodHookParam p) {
-                if (p.getObjectExtra("sce_photo_dispatch") instanceof Long id) {
-                    CaptureRequest sent = (CaptureRequest) ((List<?>) p.args[0]).get(0);
-                    event("photo_request_submitted success=" + !p.hasThrowable()
-                            + " client=" + sent.get(client) + " mode=" + sent.get(mode)
-                            + " intent=" + sent.get(CaptureRequest.CONTROL_CAPTURE_INTENT)
-                            + " ae=" + sent.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
-                            + " repeating=" + p.args[3], id);
-                }
                 if (p.getObjectExtra(ATTEMPT) instanceof Long id)
                     event("single_request_aligned success=" + !p.hasThrowable()
                             + " count=" + ((List<?>) p.args[0]).size()
@@ -643,20 +613,90 @@ final class FrontVideoExperiment {
         };
     }
 
-    private CaptureRequest copyPhotoRequest(CaptureRequest stock) throws ReflectiveOperationException {
-        if (stock == null || stock.isReprocess()
-                || !FrontVideoPolicy.isNormalPhotoRequest(stock.get(CaptureRequest.CONTROL_CAPTURE_INTENT),
-                    stock.get(client), stock.get(mode), stock.get(recordMax))) return null;
-        if (Integer.valueOf(4).equals(stock.get(client))) return stock;
-        CaptureRequest copy = (CaptureRequest) copyRequest.newInstance(stock);
-        Object settings = logicalMetadata.get(copy);
-        if (settings == null || settings == logicalMetadata.get(stock)) return null;
-        setMetadata.invoke(settings, client, 4);
-        if (!Integer.valueOf(4).equals(copy.get(client))
-                || !Integer.valueOf(2).equals(copy.get(mode))
-                || !java.util.Objects.equals(stock.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE),
-                    copy.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE))) return null;
-        return copy;
+    // R16: translate the two full-size photo outputs to the standard still
+    // use case without changing client, capture graph inputs or request identity.
+    // Copy and verify all session metadata exactly as in the successful R15
+    // video route. Unlike video, do not force an unsupported still topology:
+    // the native graph has eight outputs and a failed capture locks Core2.
+    private SessionConfiguration photoUseCaseSession(SessionConfiguration stock, CameraDevice device, long generation)
+            throws ReflectiveOperationException, android.hardware.camera2.CameraAccessException {
+        if (Build.VERSION.SDK_INT < 34 || cameraManager == null || stock.getInputConfiguration() != null
+                || !"1".equals(device.getId()) || copyOutput == null || surfaceFormat == null) {
+            event("photo_stream_blocked reason=environment_or_input", generation);
+            return null;
+        }
+        var caps = cameraManager.getCameraCharacteristics(device.getId());
+        if (!FrontVideoPolicy.supportsStillCaptureUseCase(
+                caps.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES))) {
+            event("photo_stream_blocked reason=still_use_case_not_advertised", generation);
+            return null;
+        }
+        var originals = stock.getOutputConfigurations();
+        var copies = new ArrayList<OutputConfiguration>(originals.size());
+        OutputConfiguration jpeg = null, yuv = null;
+        Size jpegSize = null, yuvSize = null;
+        for (OutputConfiguration output : originals) {
+            OutputConfiguration copy = copyOutput.newInstance(output);
+            if (!copy.equals(output) || !copy.getSurfaces().equals(output.getSurfaces())) {
+                event("photo_stream_blocked reason=output_copy_mismatch", generation);
+                return null;
+            }
+            copies.add(copy);
+            if (output.getStreamUseCase() != FrontVideoPolicy.OBSERVED_PHOTO_USE_CASE
+                    || output.getSurfaces().size() != 1) continue;
+            Surface surface = output.getSurface();
+            if (surface == null || !(surfaceSize.invoke(null, surface) instanceof Size size)
+                    || !(surfaceFormat.invoke(null, surface) instanceof Integer format)) continue;
+            if (!FrontVideoPolicy.photoOutputCandidate(output.getStreamUseCase(), format,
+                    size.getWidth(), size.getHeight(), output.getSurfaces().size())) continue;
+            if (format == 33) {
+                if (jpeg != null) return null;
+                jpeg = copy;
+                jpegSize = size;
+            } else if (format == 35) {
+                if (yuv != null) return null;
+                yuv = copy;
+                yuvSize = size;
+            }
+        }
+        if (jpeg == null || yuv == null || !jpegSize.equals(yuvSize)) {
+            event("photo_stream_blocked reason=primary_pair_missing", generation);
+            return null;
+        }
+        var candidate = new SessionConfiguration(stock.getSessionType(), copies,
+                stock.getExecutor(), stock.getStateCallback());
+        candidate.setSessionParameters(stock.getSessionParameters());
+        sessionColorSpace.setInt(candidate, sessionColorSpace.getInt(stock));
+        if (!java.util.Objects.equals(stock.getColorSpace(), candidate.getColorSpace())
+                || candidate.getSessionParameters() != stock.getSessionParameters()) {
+            event("photo_stream_blocked reason=session_copy_mismatch", generation);
+            return null;
+        }
+        for (int i = 0; i < copies.size(); i++) {
+            if (!copies.get(i).equals(originals.get(i))) {
+                event("photo_stream_blocked reason=output_copy_changed index=" + i, generation);
+                return null;
+            }
+        }
+        jpeg.setStreamUseCase(FrontVideoPolicy.STILL_CAPTURE_USE_CASE);
+        yuv.setStreamUseCase(FrontVideoPolicy.STILL_CAPTURE_USE_CASE);
+        if (jpeg.getStreamUseCase() != FrontVideoPolicy.STILL_CAPTURE_USE_CASE
+                || yuv.getStreamUseCase() != FrontVideoPolicy.STILL_CAPTURE_USE_CASE)
+            throw new IllegalStateException("photo_stream_use_case_not_written");
+        // The native photo surfaces already have their final dimensions.
+        // Unlike the persistent video recorder, no 1x1 placeholder applies.
+        try {
+            boolean supported = device.isSessionConfigurationSupported(candidate);
+            event("photo_stream_support_query supported=" + supported + " size=" + jpegSize, generation);
+            if (!supported) {
+                event("photo_stream_blocked reason=unsupported_combination", generation);
+                return null;
+            }
+        } catch (UnsupportedOperationException | IllegalArgumentException e) {
+            event("photo_stream_blocked reason=support_query_unavailable", generation);
+            return null;
+        }
+        return candidate;
     }
 
     private CaptureRequest changeRequest(CaptureRequest stock, boolean session, CameraDevice device)
@@ -906,7 +946,6 @@ final class FrontVideoExperiment {
             XposedHelpers.removeAdditionalInstanceField(config.device, GENERATION);
             XposedHelpers.removeAdditionalInstanceField(config.device, LATE_ACTIVE);
             XposedHelpers.removeAdditionalInstanceField(config.device, PHOTO_PREPARED);
-            XposedHelpers.removeAdditionalInstanceField(config.device, PHOTO_ACTIVE);
         }
     }
 

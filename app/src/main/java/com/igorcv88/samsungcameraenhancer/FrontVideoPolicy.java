@@ -5,7 +5,7 @@ final class FrontVideoPolicy {
     static final String MODULE = "com.igorcv88.samsungcameraenhancer";
     static final String PREFS = "front_video";
     static final String PROFILE = "isp_profile";
-    static final String VERSION = "0.9.0-session-consistency-photo";
+    static final String VERSION = "0.10.0-front-mode2-photo-stream";
     static final String CLIENT = "samsung.android.control.cameraClient";
     static final String MODE = "samsung.android.control.shootingMode";
     static final String LIGHT = "samsung.android.control.lightConditionEnableMode";
@@ -22,7 +22,6 @@ final class FrontVideoPolicy {
         CLIENT_REPEAT("client_repeat", 4, 3, Cadence.NATIVE, true),
         CLIENT_SYNC("client_sync", 4, 3, Cadence.FIXED_AE_AND_VENDOR, false),
         CLIENT_REPEAT_FIXED("client_repeat_fixed", 4, 3, Cadence.FIXED_AE, true),
-        CLIENT_REPEAT_FIXED_PHOTO("client_repeat_fixed_photo", 4, 3, Cadence.FIXED_AE, true),
         CLIENT_REPEAT_SYNC("client_repeat_sync", 4, 3, Cadence.FIXED_AE_AND_VENDOR, true),
         COLOR_LIGHT("color_light", 4, 3, Cadence.FIXED_AE, true, ColorProbe.LIGHT_CONDITION),
         COLOR_EXPOSURE("color_exposure", 4, 3, Cadence.FIXED_AE, true, ColorProbe.AE_BIAS),
@@ -90,6 +89,7 @@ final class FrontVideoPolicy {
         }
 
         static Profile fromSetting(String setting) {
+            if (setting == null || "client_repeat_fixed_photo".equals(setting)) return ISP_RECORD_USE_CASE;
             for (Profile profile : values()) {
                 if (profile.setting.equals(setting)) return profile;
             }
@@ -127,7 +127,7 @@ final class FrontVideoPolicy {
     static boolean isNormalPhotoRequest(Integer intent, Integer client, Integer mode, Integer maxFps) {
         return (Integer.valueOf(1).equals(intent) || Integer.valueOf(2).equals(intent)
                 || Integer.valueOf(5).equals(intent))
-                && (Integer.valueOf(0).equals(client) || Integer.valueOf(4).equals(client))
+                && Integer.valueOf(0).equals(client)
                 && Integer.valueOf(2).equals(mode) && (maxFps == null || maxFps == 0);
     }
 
@@ -191,6 +191,25 @@ final class FrontVideoPolicy {
 
     static final long OBSERVED_UHD_RECORD_USE_CASE = 0x410000L;
     static final long VIDEO_RECORD_USE_CASE = 3L;
+    static final long OBSERVED_PHOTO_USE_CASE = 0x20000L;
+    static final long STILL_CAPTURE_USE_CASE = 2L;
+
+    static boolean normalFrontMaker(String cameraId, String maker, boolean photo) {
+        return "1".equals(cameraId) && (photo ? "com.samsung.android.camera.core2.maker.SelfiePhotoMaker"
+                : "com.samsung.android.camera.core2.maker.VideoMaker").equals(maker);
+    }
+
+    // Native full-resolution pair only: JPEG/BLOB and YUV, not RAW or draft/thumbnail.
+    static boolean photoOutputCandidate(long useCase, int format, int width, int height, int surfaces) {
+        return useCase == OBSERVED_PHOTO_USE_CASE && surfaces == 1
+                && (format == 33 || format == 35) && width == 4000 && height >= 2252 && height <= 3000;
+    }
+
+    static boolean supportsStillCaptureUseCase(long[] available) {
+        if (available == null) return false;
+        for (long value : available) if (value == STILL_CAPTURE_USE_CASE) return true;
+        return false;
+    }
 
     static boolean supportsVideoRecordUseCase(long[] available) {
         if (available == null) return false;
