@@ -2,6 +2,7 @@ package com.igorcv88.samsungcameraenhancer;
 
 import android.app.Application;
 import android.content.Context;
+import android.graphics.ColorSpace;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
@@ -565,11 +566,29 @@ final class FrontVideoExperiment {
     private SessionConfiguration recordingUseCaseSession(SessionConfiguration stock, Surface recording,
                                                          CameraDevice device, long generation)
             throws ReflectiveOperationException, android.hardware.camera2.CameraAccessException {
-        if (Build.VERSION.SDK_INT < 34 || cameraManager == null || recording == null
-                || stock.getInputConfiguration() != null || stock.getColorSpace() != null) {
-            event("stream_probe_blocked reason=session_shape", generation);
+        if (Build.VERSION.SDK_INT < 34 || cameraManager == null || recording == null) {
+            event("stream_probe_blocked reason=environment", generation);
             return null;
         }
+        if (stock.getInputConfiguration() != null) {
+            event("stream_probe_blocked reason=reprocessing_input", generation);
+            return null;
+        }
+        ColorSpace originalColor = stock.getColorSpace();
+        ColorSpace.Named namedColor = null;
+        if (originalColor != null) {
+            for (ColorSpace.Named named : ColorSpace.Named.values()) {
+                if (originalColor.equals(ColorSpace.get(named))) {
+                    namedColor = named;
+                    break;
+                }
+            }
+            if (namedColor == null) {
+                event("stream_probe_blocked reason=unrecognized_color_space id=" + originalColor.getId(), generation);
+                return null;
+            }
+        }
+        event("stream_probe_original_color_space=" + (namedColor == null ? "default" : namedColor.name()), generation);
         // The persistent input surface can still be 1x1 until the session is
         // configured. Authenticate the UHD60 target using successful native
         // recorder setters and exact Surface identity, not provisional size.
@@ -594,23 +613,45 @@ final class FrontVideoExperiment {
             event("stream_probe_blocked reason=use_case_not_advertised", generation);
             return null;
         }
-        var outputs = new ArrayList<OutputConfiguration>(stock.getOutputConfigurations().size());
-        for (OutputConfiguration output : stock.getOutputConfigurations()) {
+        var originals = stock.getOutputConfigurations();
+        var outputs = new ArrayList<OutputConfiguration>(originals.size());
+        OutputConfiguration recorderOutput = null;
+        for (OutputConfiguration output : originals) {
+            // setColorSpace propagates to every output. Work exclusively on
+            // copies so neither the original session nor Core2 is modified.
+            OutputConfiguration replacement = copyOutput.newInstance(output);
+            if (!replacement.equals(output) || !replacement.getSurfaces().equals(output.getSurfaces())) {
+                event("stream_probe_blocked reason=output_copy_mismatch", generation);
+                return null;
+            }
+            outputs.add(replacement);
             if (output.getStreamUseCase() == FrontVideoPolicy.OBSERVED_UHD_RECORD_USE_CASE
                     && output.getSurface() == recording) {
-                OutputConfiguration replacement = copyOutput.newInstance(output);
-                if (replacement.getSurface() != recording) return null;
-                replacement.setStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD);
-                if (replacement.getStreamUseCase() != FrontVideoPolicy.VIDEO_RECORD_USE_CASE)
-                    throw new IllegalStateException("stream_use_case_not_written");
-                outputs.add(replacement);
-            } else {
-                outputs.add(output);
+                if (recorderOutput != null) return null;
+                recorderOutput = replacement;
             }
+        }
+        if (recorderOutput == null) {
+            event("stream_probe_blocked reason=recording_output_missing", generation);
+            return null;
         }
         var experimental = new SessionConfiguration(stock.getSessionType(), outputs,
                 stock.getExecutor(), stock.getStateCallback());
         experimental.setSessionParameters(stock.getSessionParameters());
+        if (namedColor != null) experimental.setColorSpace(namedColor);
+        if (!java.util.Objects.equals(originalColor, experimental.getColorSpace())) {
+            event("stream_probe_blocked reason=session_color_space_mismatch", generation);
+            return null;
+        }
+        for (int i = 0; i < originals.size(); i++) {
+            if (!outputs.get(i).equals(originals.get(i))) {
+                event("stream_probe_blocked reason=output_changed_while_copying_color_space index=" + i, generation);
+                return null;
+            }
+        }
+        recorderOutput.setStreamUseCase(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD);
+        if (recorderOutput.getStreamUseCase() != FrontVideoPolicy.VIDEO_RECORD_USE_CASE)
+            throw new IllegalStateException("stream_use_case_not_written");
         // The user explicitly selected this experimental stream arm.
         // A support query is advisory here, not proof of the actual outcome
         // with the OEM persistent recorder surface. Submit the exact candidate
