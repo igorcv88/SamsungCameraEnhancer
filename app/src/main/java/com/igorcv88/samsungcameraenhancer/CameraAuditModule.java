@@ -30,6 +30,7 @@ import java.util.Set;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /** Observation only. Never alter hook arguments, results, or camera state. */
@@ -44,6 +45,19 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
         if (lp.processName == null || !(lp.processName.equals(lp.packageName)
                 || lp.processName.startsWith(lp.packageName + ":"))) return;
         if (!INITIALIZED.add(lp.processName)) return;
+        // The two APK variants can both be enabled in the Snapchat process.
+        // A boot-class-keyed marker is shared by the LSPosed API across
+        // module classloaders; the ordinary static Set above is not.
+        if ("com.snapchat.android".equals(lp.packageName)) {
+            synchronized (CameraManager.class) {
+                final String sharedKey = "sce_shared_camera_observer_v1";
+                if (Boolean.TRUE.equals(XposedHelpers.getAdditionalStaticField(CameraManager.class, sharedKey))) {
+                    Log.i(TAG, "shared_snap_observer_already_installed");
+                    return;
+                }
+                XposedHelpers.setAdditionalStaticField(CameraManager.class, sharedKey, Boolean.TRUE);
+            }
+        }
         new Probe(lp.packageName, lp.processName, lp.classLoader).install();
         if ("com.sec.android.app.camera".equals(lp.packageName)
                 || "com.snapchat.android".equals(lp.packageName)) {
