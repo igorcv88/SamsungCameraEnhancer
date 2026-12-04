@@ -13,8 +13,16 @@ final class ProfileStore {
     static final String VALUE = "profile";
     static final String SCHEMA = "schema";
 
-    static SharedPreferences local(Context context) {
-        return context.getSharedPreferences(FrontVideoPolicy.PREFS, Context.MODE_PRIVATE);
+    static synchronized SharedPreferences local(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(FrontVideoPolicy.PREFS, Context.MODE_PRIVATE);
+        // User requested Mode 2 globally as the new default. Migrate once, then
+        // preserve explicit profile choices including Original for comparison.
+        if (!prefs.getBoolean("mode2_default_r16", false)) {
+            if (!prefs.edit().putString(FrontVideoPolicy.PROFILE, FrontVideoPolicy.Profile.ISP_RECORD_USE_CASE.setting)
+                    .putBoolean("mode2_default_r16", true).commit())
+                throw new IllegalStateException("profile_default_migration_failed");
+        }
+        return prefs;
     }
 
     /** Null means transport failure, not a successful stock selection. */

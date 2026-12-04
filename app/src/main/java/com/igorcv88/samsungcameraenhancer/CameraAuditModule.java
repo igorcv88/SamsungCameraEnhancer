@@ -59,6 +59,10 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
             }
         }
         new Probe(lp.packageName, lp.processName, lp.classLoader).install();
+        if ("com.sec.android.app.camera".equals(lp.packageName)
+                || "com.snapchat.android".equals(lp.packageName)) {
+            PipelineAudit.install(lp.packageName, lp.processName, lp.classLoader);
+        }
         if (FrontVideoPolicy.PACKAGE.equals(lp.packageName) && lp.packageName.equals(lp.processName)) {
             FrontVideoExperiment.installAfterAttach(lp.classLoader);
         }
@@ -356,6 +360,18 @@ public final class CameraAuditModule implements IXposedHookLoadPackage {
                     float[] points = new float[t.getPointCount(channel) * 2];
                     t.copyColorCurve(channel, points, 0);
                     b.append(encode(java.util.Arrays.copyOf(points, n * 2)));
+                }
+                return b.append("]").toString();
+            }
+            // The vendor SW-ISP transform can be exposed as Rational[].
+            // Keep its existing exact key allowlist; never serialize arbitrary objects.
+            if (v instanceof Rational[] matrix) {
+                if (matrix.length > 64) return null;
+                StringBuilder b = new StringBuilder("[");
+                for (int i = 0; i < matrix.length; i++) {
+                    if (matrix[i] == null) return null;
+                    if (i != 0) b.append(",");
+                    b.append(encode(matrix[i]));
                 }
                 return b.append("]").toString();
             }
