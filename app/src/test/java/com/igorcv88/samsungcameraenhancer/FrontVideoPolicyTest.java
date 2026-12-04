@@ -132,6 +132,26 @@ public final class FrontVideoPolicyTest {
         assertFalse(FrontVideoPolicy.supportsStockVendorCadence(15, null));
     }
 
+    @Test public void photoScopePreservesStillAndExcludesVideoAndPro() {
+        String photo = "shootingmode=2;recording-fps=0;recording_dr_mode=sdr;";
+        assertTrue(FrontVideoPolicy.isNormalPhotoParameters(photo));
+        assertFalse(FrontVideoPolicy.isNormalPhotoParameters(photo.replace("mode=2", "mode=5")));
+        assertFalse(FrontVideoPolicy.isNormalPhotoParameters(photo.replace("mode=2", "mode=3")));
+        assertFalse(FrontVideoPolicy.isNormalPhotoParameters(photo.replace("fps=0", "fps=60")));
+        assertFalse(FrontVideoPolicy.isNormalPhotoParameters(photo + "shootingmode=2;"));
+        assertFalse(FrontVideoPolicy.isNormalPhotoParameters(photo.replace("sdr", "hlg")));
+        assertTrue(FrontVideoPolicy.isNormalPhotoRequest(1, 0, 2, 0));
+        assertTrue(FrontVideoPolicy.isNormalPhotoRequest(2, 0, 2, null));
+        assertTrue(FrontVideoPolicy.isNormalPhotoRequest(5, 4, 2, 0));
+        assertFalse(FrontVideoPolicy.isNormalPhotoRequest(3, 0, 2, 0));
+        assertFalse(FrontVideoPolicy.isNormalPhotoRequest(2, 0, 5, 0));
+        assertFalse(FrontVideoPolicy.isNormalPhotoRequest(2, 0, 2, 60));
+        var p = FrontVideoPolicy.Profile.CLIENT_REPEAT_FIXED_PHOTO;
+        assertEquals(0, p.clientFor(true));
+        assertEquals(4, p.clientFor(false));
+        assertEquals(FrontVideoPolicy.Cadence.FIXED_AE, p.cadence);
+    }
+
     @Test public void admitsBothStockVideoIntentsAndRequiresStockVendorValues() {
         assertTrue(FrontVideoPolicy.isStockVideoRequest(1, 0, 3));
         assertTrue(FrontVideoPolicy.isStockVideoRequest(3, 0, 3));

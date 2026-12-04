@@ -5,7 +5,7 @@ final class FrontVideoPolicy {
     static final String MODULE = "com.igorcv88.samsungcameraenhancer";
     static final String PREFS = "front_video";
     static final String PROFILE = "isp_profile";
-    static final String VERSION = "0.8.0-isp-routing";
+    static final String VERSION = "0.9.0-session-consistency-photo";
     static final String CLIENT = "samsung.android.control.cameraClient";
     static final String MODE = "samsung.android.control.shootingMode";
     static final String LIGHT = "samsung.android.control.lightConditionEnableMode";
@@ -22,6 +22,7 @@ final class FrontVideoPolicy {
         CLIENT_REPEAT("client_repeat", 4, 3, Cadence.NATIVE, true),
         CLIENT_SYNC("client_sync", 4, 3, Cadence.FIXED_AE_AND_VENDOR, false),
         CLIENT_REPEAT_FIXED("client_repeat_fixed", 4, 3, Cadence.FIXED_AE, true),
+        CLIENT_REPEAT_FIXED_PHOTO("client_repeat_fixed_photo", 4, 3, Cadence.FIXED_AE, true),
         CLIENT_REPEAT_SYNC("client_repeat_sync", 4, 3, Cadence.FIXED_AE_AND_VENDOR, true),
         COLOR_LIGHT("color_light", 4, 3, Cadence.FIXED_AE, true, ColorProbe.LIGHT_CONDITION),
         COLOR_EXPOSURE("color_exposure", 4, 3, Cadence.FIXED_AE, true, ColorProbe.AE_BIAS),
@@ -102,6 +103,32 @@ final class FrontVideoPolicy {
                     || (display != null && display.endsWith(".S938BXXUCDZIF")))
                 && appVersion == 1700043000L
                 && "49b82c37a7a17c6762cfb537b9a03be2143711313ea454edcef3f6c2e3530b8c".equals(dexHash);
+    }
+
+    // Exact front selfie maker (mode 2), not normal rear/Pro/portrait modes.
+    static boolean isNormalPhotoParameters(String parameters) {
+        if (parameters == null) return false;
+        boolean photo = false, nonRecording = false, sdr = false;
+        for (String p : parameters.split(";")) {
+            if (p.startsWith("shootingmode=")) {
+                if (photo || !p.equals("shootingmode=2")) return false;
+                photo = true;
+            } else if (p.startsWith("recording-fps=")) {
+                if (nonRecording || !p.equals("recording-fps=0")) return false;
+                nonRecording = true;
+            } else if (p.startsWith("recording_dr_mode=")) {
+                if (sdr || !p.equals("recording_dr_mode=sdr")) return false;
+                sdr = true;
+            }
+        }
+        return photo && nonRecording && sdr;
+    }
+
+    static boolean isNormalPhotoRequest(Integer intent, Integer client, Integer mode, Integer maxFps) {
+        return (Integer.valueOf(1).equals(intent) || Integer.valueOf(2).equals(intent)
+                || Integer.valueOf(5).equals(intent))
+                && (Integer.valueOf(0).equals(client) || Integer.valueOf(4).equals(client))
+                && Integer.valueOf(2).equals(mode) && (maxFps == null || maxFps == 0);
     }
 
     static boolean isStockSdrVideo(String cameraParameters) {
