@@ -91,6 +91,7 @@ final class FrontVideoExperiment {
     private final Method capability, facing, setMetadata, surfaceSize;
     private final Field frameworkDevice, previewBuilders, outputs, parameterString, logicalMetadata;
     private final Constructor<?> copyRequest, cameraParameters;
+    private final Constructor<OutputConfiguration> copyOutput;
     private final CaptureRequest.Key<Integer> client, mode, recordMin, recordMax, light;
     private final Class<?> coreSessionCallback, previewCallback, recordCallback;
 
@@ -135,9 +136,15 @@ final class FrontVideoExperiment {
         configured = method(coreSessionCallback, "onConfigured", void.class, CameraCaptureSession.class);
         repeatingBurst = method(sessionImpl, "setRepeatingBurst", int.class, List.class,
                 CameraCaptureSession.CaptureCallback.class, Handler.class);
-        surfaceSize = profile == FrontVideoPolicy.Profile.ISP_PREVIEW_INTENT
+        surfaceSize = profile.requiresObservedUhd()
                 ? method(Class.forName("android.hardware.camera2.utils.SurfaceUtils"),
                         "getSurfaceSize", Size.class, Surface.class) : null;
+        if (profile == FrontVideoPolicy.Profile.ISP_RECORD_USE_CASE) {
+            copyOutput = OutputConfiguration.class.getDeclaredConstructor(OutputConfiguration.class);
+            copyOutput.setAccessible(true);
+        } else {
+            copyOutput = null;
+        }
         capability = method(device, "j", caps);
         facing = method(caps, "d", Integer.class);
         setMetadata = method(metadata, "set", void.class, CaptureRequest.Key.class, Object.class);
@@ -261,7 +268,7 @@ final class FrontVideoExperiment {
                     if (surfaceSize != null) {
                         recordingSurface = observedRecordingSurface(session);
                         if (recordingSurface == null) {
-                            event("intent_probe_skipped_recording_use_case", config.generation);
+                            event("isp_probe_skipped_recording_use_case", config.generation);
                             return;
                         }
                     }
@@ -277,6 +284,16 @@ final class FrontVideoExperiment {
                                 + " vendor_min=" + stock.get(recordMin)
                                 + " vendor_max=" + stock.get(recordMax)), config.generation);
                         return;
+                    }
+                    if (copyOutput != null) {
+                        SessionConfiguration experimental = recordingUseCaseSession(session, recordingSurface, config.device);
+                        if (experimental == null) {
+                            event("stream_probe_skipped_unsupported_configuration", config.generation);
+                            return;
+                        }
+                        p.args[0] = experimental;
+                        event("stream_probe_requested use_case=" + FrontVideoPolicy.VIDEO_RECORD_USE_CASE,
+                                config.generation);
                     }
                     if (config.experimentalParameters != null) {
                         XposedBridge.invokeOriginalMethod(applyParameters, config.core,
@@ -294,6 +311,7 @@ final class FrontVideoExperiment {
                             + " vendor_min=" + candidate.get(recordMin) + " vendor_max=" + candidate.get(recordMax),
                             config.generation);
                 } catch (Exception | LinkageError e) {
+                    p.args[0] = session;
                     session.setSessionParameters(stock);
                     invalidate(config);
                     restoreVendorParameters(config);
@@ -303,6 +321,8 @@ final class FrontVideoExperiment {
 
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (p.hasThrowable() && p.getObjectExtra(ATTEMPT) instanceof Configuration config) {
+                    if (p.args[0] instanceof SessionConfiguration session)
+                        XposedHelpers.removeAdditionalInstanceField(session.getStateCallback(), INTENT_SURFACE);
                     invalidate(config);
                     event("session_dispatch_failed_restart_required", config.generation);
                 }
@@ -323,11 +343,11 @@ final class FrontVideoExperiment {
                             if (!(candidate instanceof Surface surface)
                                     || !(surfaceSize.invoke(null, surface) instanceof Size size)
                                     || !FrontVideoPolicy.isUhdRecordingSize(size.getWidth(), size.getHeight())) {
-                                event("intent_probe_skipped_uhd_size", id);
+                                event("isp_probe_skipped_uhd_size", id);
                                 return;
                             }
                         } catch (Exception | LinkageError e) {
-                            failure("intent_probe_size_unavailable", e);
+                            failure("isp_probe_size_unavailable", e);
                             return;
                         }
                     }
@@ -420,7 +440,8 @@ final class FrontVideoExperiment {
         Object settings = logicalMetadata.get(copy);
         if (settings == null || settings == logicalMetadata.get(stock)) throw new IllegalStateException();
         if (requestedClient != 0) setMetadata.invoke(settings, client, requestedClient);
-        if (profile.mode != 3) setMetadata.invoke(settings, mode, profile.mode);
+        int requestMode = profile.requestModeFor(session);
+        if (requestMode != 3) setMetadata.invoke(settings, mode, requestMode);
         if (fixed) setMetadata.invoke(settings, CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, FIXED_60);
         if (sync) setMetadata.invoke(settings, recordMin, FrontVideoPolicy.TARGET_FPS);
         Integer stockIntent = stock.get(CaptureRequest.CONTROL_CAPTURE_INTENT);
@@ -429,7 +450,7 @@ final class FrontVideoExperiment {
             setMetadata.invoke(settings, CaptureRequest.CONTROL_CAPTURE_INTENT, candidateIntent);
         if (!applyColorProbe(profile.colorFor(session), stock, copy, settings, device)) return null;
         if (!Integer.valueOf(requestedClient).equals(copy.get(client))
-                || !Integer.valueOf(profile.mode).equals(copy.get(mode))
+                || !Integer.valueOf(requestMode).equals(copy.get(mode))
                 || !candidateIntent.equals(copy.get(CaptureRequest.CONTROL_CAPTURE_INTENT))
                 || (fixed && !FIXED_60.equals(copy.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)))
                 || (sync && !Integer.valueOf(FrontVideoPolicy.TARGET_FPS).equals(copy.get(recordMin)))) {
@@ -444,7 +465,9 @@ final class FrontVideoExperiment {
                                     CaptureRequest copy, Object settings, CameraDevice device)
             throws ReflectiveOperationException, android.hardware.camera2.CameraAccessException {
         if (probe == FrontVideoPolicy.ColorProbe.NONE
-                || probe == FrontVideoPolicy.ColorProbe.CAPTURE_INTENT) return true;
+                || probe == FrontVideoPolicy.ColorProbe.CAPTURE_INTENT
+                || probe == FrontVideoPolicy.ColorProbe.SHOOTING_MODE
+                || probe == FrontVideoPolicy.ColorProbe.STREAM_USE_CASE) return true;
         if (probe == FrontVideoPolicy.ColorProbe.LIGHT_CONDITION) {
             Integer value = stock.get(light);
             if (!Integer.valueOf(0).equals(value) && !Integer.valueOf(1).equals(value)) return false;
@@ -489,6 +512,38 @@ final class FrontVideoExperiment {
             if (FIXED_60.equals(range)) return true;
         }
         return false;
+    }
+
+    private SessionConfiguration recordingUseCaseSession(SessionConfiguration stock, Surface recording,
+                                                         CameraDevice device)
+            throws ReflectiveOperationException, android.hardware.camera2.CameraAccessException {
+        if (Build.VERSION.SDK_INT < 34 || cameraManager == null || recording == null
+                || stock.getInputConfiguration() != null || stock.getColorSpace() != null
+                || !(surfaceSize.invoke(null, recording) instanceof Size size)
+                || !FrontVideoPolicy.isUhdRecordingSize(size.getWidth(), size.getHeight())) return null;
+        var caps = cameraManager.getCameraCharacteristics(device.getId());
+        if (!FrontVideoPolicy.supportsVideoRecordUseCase(
+                caps.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES))) return null;
+        var outputs = new ArrayList<OutputConfiguration>(stock.getOutputConfigurations().size());
+        for (OutputConfiguration output : stock.getOutputConfigurations()) {
+            if (output.getSurface() == recording) {
+                OutputConfiguration replacement = copyOutput.newInstance(output);
+                if (replacement.getSurface() != recording) return null;
+                replacement.setStreamUseCase(FrontVideoPolicy.VIDEO_RECORD_USE_CASE);
+                outputs.add(replacement);
+            } else {
+                outputs.add(output);
+            }
+        }
+        var experimental = new SessionConfiguration(stock.getSessionType(), outputs,
+                stock.getExecutor(), stock.getStateCallback());
+        experimental.setSessionParameters(stock.getSessionParameters());
+        try {
+            return device.isSessionConfigurationSupported(experimental) ? experimental : null;
+        } catch (UnsupportedOperationException unavailable) {
+            // The stream changes during configuration. Do not risk dispatch without a support check.
+            return null;
+        }
     }
 
     private static Surface observedRecordingSurface(SessionConfiguration session) {

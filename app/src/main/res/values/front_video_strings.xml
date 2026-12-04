@@ -17,4 +17,6 @@
     <string name="front_video_restart">Force a parada da Câmera Samsung para aplicar.</string>
     <string name="front_video_save_failed">Não foi possível salvar a opção.</string>
     <string name="profile_isp_preview_intent">ISP experimental · Intent de prévia + Tardio 1 (UHD60)</string>
+    <string name="profile_isp_late_mode">R12 · Shooting mode 1 tardio + Tardio 1</string>
+    <string name="profile_isp_record_use_case">R12 · Stream VIDEO_RECORD + Tardio 1</string>
 </resources>

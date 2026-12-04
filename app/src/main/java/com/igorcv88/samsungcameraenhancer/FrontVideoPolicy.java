@@ -5,7 +5,7 @@ final class FrontVideoPolicy {
     static final String MODULE = "com.igorcv88.samsungcameraenhancer";
     static final String PREFS = "front_video";
     static final String PROFILE = "isp_profile";
-    static final String VERSION = "0.7.0-intent-probe";
+    static final String VERSION = "0.8.0-isp-routing";
     static final String CLIENT = "samsung.android.control.cameraClient";
     static final String MODE = "samsung.android.control.shootingMode";
     static final String LIGHT = "samsung.android.control.lightConditionEnableMode";
@@ -14,7 +14,7 @@ final class FrontVideoPolicy {
     static final int TARGET_FPS = 60;
 
     enum Cadence { NATIVE, FIXED_AE, FIXED_AE_AND_VENDOR }
-    enum ColorProbe { NONE, LIGHT_CONDITION, AE_BIAS, HIGH_QUALITY, CAPTURE_INTENT }
+    enum ColorProbe { NONE, LIGHT_CONDITION, AE_BIAS, HIGH_QUALITY, CAPTURE_INTENT, SHOOTING_MODE, STREAM_USE_CASE }
 
     enum Profile {
         STOCK("stock", 0, 3),
@@ -27,6 +27,8 @@ final class FrontVideoPolicy {
         COLOR_EXPOSURE("color_exposure", 4, 3, Cadence.FIXED_AE, true, ColorProbe.AE_BIAS),
         COLOR_HQ("color_hq", 4, 3, Cadence.FIXED_AE, true, ColorProbe.HIGH_QUALITY),
         ISP_PREVIEW_INTENT("isp_preview_intent", 4, 3, Cadence.FIXED_AE, true, ColorProbe.CAPTURE_INTENT),
+        ISP_LATE_MODE("isp_late_mode", 4, 3, Cadence.FIXED_AE, true, ColorProbe.SHOOTING_MODE),
+        ISP_RECORD_USE_CASE("isp_record_use_case", 4, 3, Cadence.FIXED_AE, true, ColorProbe.STREAM_USE_CASE),
         CLIENT("client", 4, 3),
         MODE("mode", 0, 1),
         BOTH("both", 4, 1);
@@ -54,6 +56,15 @@ final class FrontVideoPolicy {
             this.cadence = cadence;
             this.clientInRepeatingOnly = clientInRepeatingOnly;
             this.colorProbe = colorProbe;
+        }
+
+        int requestModeFor(boolean session) {
+            return colorFor(session) == ColorProbe.SHOOTING_MODE ? 1 : mode;
+        }
+
+        boolean requiresObservedUhd() {
+            return colorProbe == ColorProbe.CAPTURE_INTENT || colorProbe == ColorProbe.SHOOTING_MODE
+                    || colorProbe == ColorProbe.STREAM_USE_CASE;
         }
 
         int clientFor(boolean session) {
@@ -152,6 +163,13 @@ final class FrontVideoPolicy {
     }
 
     static final long OBSERVED_UHD_RECORD_USE_CASE = 0x410000L;
+    static final long VIDEO_RECORD_USE_CASE = 3L;
+
+    static boolean supportsVideoRecordUseCase(long[] available) {
+        if (available == null) return false;
+        for (long value : available) if (value == VIDEO_RECORD_USE_CASE) return true;
+        return false;
+    }
 
     static boolean isUhdRecordingSize(int width, int height) {
         return width == 3840 && height == 2160;

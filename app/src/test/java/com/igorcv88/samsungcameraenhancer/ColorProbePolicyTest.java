@@ -50,6 +50,28 @@ public final class ColorProbePolicyTest {
         assertFalse(FrontVideoPolicy.isUhdRecordingSize(1920, 1080));
     }
 
+    @Test public void r12ModesSeparateSetupFromLateRequestsAndStreamSelection() {
+        var mode = FrontVideoPolicy.Profile.ISP_LATE_MODE;
+        var stream = FrontVideoPolicy.Profile.ISP_RECORD_USE_CASE;
+        for (var arm : new FrontVideoPolicy.Profile[]{mode, stream}) {
+            assertEquals(3, arm.mode);
+            assertEquals(3, arm.requestModeFor(true));
+            assertEquals(0, arm.clientFor(true));
+            assertEquals(4, arm.clientFor(false));
+            assertFalse(arm.changesCadence(true));
+            assertTrue(arm.changesCadence(false));
+            assertFalse(arm.changesVendorMinimum(false));
+            assertTrue(arm.requiresObservedUhd());
+            assertEquals(Integer.valueOf(3), FrontVideoPolicy.captureIntentFor(arm, false, 3));
+        }
+        assertEquals(1, mode.requestModeFor(false));
+        assertEquals(3, stream.requestModeFor(false));
+        assertFalse(FrontVideoPolicy.Profile.CLIENT_REPEAT_FIXED.requiresObservedUhd());
+        assertTrue(FrontVideoPolicy.supportsVideoRecordUseCase(new long[]{0, 3}));
+        assertFalse(FrontVideoPolicy.supportsVideoRecordUseCase(new long[]{0, 0x410000L}));
+        assertFalse(FrontVideoPolicy.supportsVideoRecordUseCase(null));
+    }
+
     @Test public void exposureUsesAdvertisedStepsAndBounds() {
         assertEquals(Integer.valueOf(2), FrontVideoPolicy.exposureProbeSteps(0, false, 1.0/3, -6, 6));
         assertEquals(Integer.valueOf(2), FrontVideoPolicy.exposureProbeSteps(0, false, 0.5, -6, 6));
