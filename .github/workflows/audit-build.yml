@@ -11,6 +11,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [samsung, snapchat]
+    name: Build (${{ matrix.variant }})
     steps:
       - name: Checkout exact commit (SHA-1 or SHA-256)
         env:
@@ -63,11 +68,11 @@ jobs:
       - name: Resolve APK variant
         id: variant
         env:
-          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
+          APK_VARIANT: ${{ matrix.variant }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$SOURCE_BRANCH" == "experiment/snapchat-vdis-60" ]]; then
+          if [[ "$APK_VARIANT" == "snapchat" ]]; then
             echo "snap_experiment=true" >> "$GITHUB_OUTPUT"
             echo "package=com.igorcv88.snapchatcapture" >> "$GITHUB_OUTPUT"
             echo "artifact=SnapchatCaptureExperiment" >> "$GITHUB_OUTPUT"
