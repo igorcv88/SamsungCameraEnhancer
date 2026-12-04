@@ -27,12 +27,11 @@ import android.util.Range;
 import android.util.Size;
 import android.view.Surface;
 
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -553,7 +552,7 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
 
     private static String apkHash(String file) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (InputStream stream = Files.newInputStream(Path.of(file))) {
+        try (InputStream stream = new FileInputStream(file)) {
             byte[] buffer = new byte[65536];
             for (int count; (count = stream.read(buffer)) != -1;) digest.update(buffer, 0, count);
         }

@@ -84,7 +84,11 @@ jobs:
         run: |
           python3 .github/scripts/test_version.py
           bash -n .github/scripts/sign-apk.sh
-          gradle --no-daemon --build-cache :app:testDebugUnitTest :app:lintDebug :app:assembleRelease -PSNAP_EXPERIMENT="$SNAP_EXPERIMENT" -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE"
+          gradle --no-daemon --build-cache :app:testDebugUnitTest :app:lintDebug :app:assembleRelease -PSNAP_EXPERIMENT="$SNAP_EXPERIMENT" -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE" || {
+            status=$?
+            find app/build -type f -name 'lint-results*.txt' -print -exec cat {} \;
+            exit "$status"
+          }
       - name: Sign and verify owner PR APK
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner
         env:
