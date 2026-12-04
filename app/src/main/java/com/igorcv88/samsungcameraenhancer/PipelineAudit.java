@@ -45,6 +45,7 @@ final class PipelineAudit {
     private final ThreadLocal<GlRoute> gl = ThreadLocal.withInitial(GlRoute::new);
     private final Map<EGLSurface, String> eglWindows = Collections.synchronizedMap(new HashMap<>());
     private volatile long encoderEpoch;
+    private final Map<Image, String> sampledImages = Collections.synchronizedMap(new WeakHashMap<>());
     private final Map<HardwareBuffer, String> cameraBuffers =
             Collections.synchronizedMap(new WeakHashMap<>());
     private final AuditPolicy.Sampler imageSample = new AuditPolicy.Sampler(350, 96);
@@ -489,18 +490,21 @@ final class PipelineAudit {
             Class<?> importer = Class.forName(
                     "com.snapchat.client.snap_egl_ext.SnapEglExt$CppProxy", false, loader);
             Class<?> surfaceImage = Class.forName("android.media.ImageReader$SurfaceImage");
-            Method getReader = surfaceImage.getDeclaredMethod("getReader");
-            getReader.setAccessible(true);
+            hookGl(ImageReader.class, "acquireNextImage", p -> {
+                if (!(p.thisObject instanceof ImageReader reader)
+                        || !(p.getResult() instanceof Image image)
+                        || reader.getImageFormat() != ImageFormat.PRIVATE
+                        || !imageSample.take(SystemClock.elapsedRealtime())) return;
+                sampledImages.put(image, "reader=" + id(reader) + " image=" + id(image)
+                        + " timestamp_ns=" + image.getTimestamp()
+                        + " image_dataspace=" + image.getDataSpace());
+            });
             hookGl(surfaceImage, "getHardwareBuffer", p -> {
                 if (!(p.thisObject instanceof Image image)
-                        || !(p.getResult() instanceof HardwareBuffer buffer)
-                        || image.getFormat() != ImageFormat.PRIVATE
-                        || !imageSample.take(SystemClock.elapsedRealtime())) return;
-                if (!(getReader.invoke(image) instanceof ImageReader reader)
-                        || reader.getImageFormat() != ImageFormat.PRIVATE) return;
-                cameraBuffers.put(buffer, "reader=" + id(reader) + " image=" + id(image)
-                        + " buffer=" + id(buffer) + " timestamp_ns=" + image.getTimestamp()
-                        + " image_dataspace=" + image.getDataSpace()
+                        || !(p.getResult() instanceof HardwareBuffer buffer)) return;
+                String sample = sampledImages.remove(image);
+                if (sample == null) return;
+                cameraBuffers.put(buffer, sample + " buffer=" + id(buffer)
                         + " hardware_format=" + buffer.getFormat() + " width=" + buffer.getWidth()
                         + " height=" + buffer.getHeight());
             });
