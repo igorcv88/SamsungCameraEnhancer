@@ -89,6 +89,7 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
     private final AuditPolicy.Sampler surfaceLog = new AuditPolicy.Sampler(0, 24);
     private final Object sensorLock = new Object();
     private volatile boolean mutationsReady;
+    private volatile boolean fhdRecordingAdmitted;
     private volatile String selectedCamera;
     private volatile SessionArm active;
     private volatile SessionArm latestCandidate;
@@ -156,7 +157,10 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
     }
 
     private void install(boolean verified) throws Exception {
-        if (profile == SnapProfile.Mode.FPS_60) resolveCaptureRequests();
+        if (profile == SnapProfile.Mode.FPS_60) {
+            resolveCaptureRequests();
+            installAdmittedRecordingReader();
+        }
         requestTargets = accessibleMethod(CaptureRequest.class, "getTargets");
         installReaders();
         installCadenceObservers();
@@ -171,6 +175,7 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         hook(CameraManager.class, "openCamera", before("camera_open", p -> {
             if (p.args[0] instanceof String id) {
                 selectedCamera = id;
+                if (!FRONT.equals(id)) fhdRecordingAdmitted = false;
                 qhdSessionSource = null;
                 qhdSensorAtMs = 0;
                 latestCandidate = null;
@@ -516,23 +521,27 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
                     log("video_record_route_configured session=" + id(session) + " surface=" + id(request.source));
                 } else {
                     armed.put(session, request);
+                    fhdRecordingAdmitted = true;
                     resetSensor(request);
                     log("fps_session_configured source=" + id(request.source));
                 }
             }
         }));
         callbackMethods.add(m);
-        if (profile == SnapProfile.Mode.VIDEO_RECORD) {
-            Method failed = callback.getClass().getMethod("onConfigureFailed", CameraCaptureSession.class);
-            if (callbackMethods.add(failed)) {
-                XposedBridge.hookMethod(failed, before("video_record_configure_failed", p -> {
-                    if (!(p.thisObject instanceof CameraCaptureSession.StateCallback c)
-                            || !(p.args[0] instanceof CameraCaptureSession session)) return;
-                    SessionArm request = pending.get(c);
-                    if (request != null && request.device == session.getDevice() && pending.remove(c, request))
-                        log("video_record_route_configure_failed surface=" + id(request.source));
-                }));
-            }
+        Method failed = callback.getClass().getMethod("onConfigureFailed", CameraCaptureSession.class);
+        if (callbackMethods.add(failed)) {
+            XposedBridge.hookMethod(failed, before("session_configure_failed", p -> {
+                if (!(p.thisObject instanceof CameraCaptureSession.StateCallback c)
+                        || !(p.args[0] instanceof CameraCaptureSession session)) return;
+                SessionArm request = pending.get(c);
+                if (request == null || request.device != session.getDevice() || !pending.remove(c, request)) return;
+                if (profile == SnapProfile.Mode.VIDEO_RECORD) {
+                    log("video_record_route_configure_failed surface=" + id(request.source));
+                } else {
+                    fhdRecordingAdmitted = false;
+                    log("fps_session_configure_failed source=" + id(request.source));
+                }
+            }));
         }
     }
 
@@ -594,6 +603,38 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
                 && rates != null && Arrays.asList(rates).contains(RANGE_60) && streams != null
                 && SnapCadencePolicy.sixtyCapable(streams.getOutputMinFrameDuration(
                         ImageFormat.PRIVATE, new Size(SnapCadencePolicy.WIDTH, SnapCadencePolicy.HEIGHT)));
+    }
+
+    private void installAdmittedRecordingReader() throws Exception {
+        // ed8.run case 0 feeds the same ddn0 to the reader allocator and fn9.c.
+        Class<?> task = Class.forName("ed8", false, loader);
+        Class<?> dimensions = Class.forName("ddn0", false, loader);
+        Constructor<?> size = dimensions.getDeclaredConstructor(int.class, int.class);
+        size.setAccessible(true);
+        Method width = dimensions.getMethod("getWidth");
+        Method height = dimensions.getMethod("getHeight");
+        Field action = task.getDeclaredField("a");
+        Field streamSize = task.getDeclaredField("I");
+        action.setAccessible(true);
+        streamSize.setAccessible(true);
+        if (action.getType() != int.class) throw new IllegalStateException("reader_action");
+        Method run = task.getDeclaredMethod("run");
+        XposedBridge.hookMethod(run, around("reader_allocator", p -> {
+            if (!mutationsReady || !fhdRecordingAdmitted || action.getInt(p.thisObject) != 0
+                    || !FRONT.equals(selectedCamera)) return;
+            Object current = streamSize.get(p.thisObject);
+            if (!dimensions.isInstance(current)
+                    || !SnapCadencePolicy.qhdInput((int) width.invoke(current), (int) height.invoke(current))
+                    || !supportsFixed60()) return;
+            Object changed = size.newInstance(SnapCadencePolicy.WIDTH, SnapCadencePolicy.HEIGHT);
+            streamSize.set(p.thisObject, changed);
+            fhdRecordingAdmitted = false;
+            p.setObjectExtra("stock_size", current);
+            log("fps_recording_reader_requested from=2560x1440 to=1920x1080 admission=full_fhd");
+        }, p -> {
+            Object stock = p.getObjectExtra("stock_size");
+            if (stock != null) streamSize.set(p.thisObject, stock);
+        }));
     }
 
     private void installReaders() {
