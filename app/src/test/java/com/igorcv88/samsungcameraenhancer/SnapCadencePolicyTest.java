@@ -41,7 +41,7 @@ public final class SnapCadencePolicyTest {
     }
 
     @Test public void providerOnlyAcceptsSnapchatAtItsResolvedUidOrItsOwnApp() {
-        String module = "com.igorcv88.snapchatcapture";
+        String module = FrontVideoPolicy.MODULE;
         assertTrue(ProfileBridgePolicy.allowed(10101, 10100, 10101, "com.snapchat.android", module, "com.snapchat.android"));
         assertTrue(ProfileBridgePolicy.allowed(10100, 10100, 10101, module, module, "com.snapchat.android"));
         assertFalse(ProfileBridgePolicy.allowed(10101, 10100, 10101, "com.android.camera", module, "com.snapchat.android"));

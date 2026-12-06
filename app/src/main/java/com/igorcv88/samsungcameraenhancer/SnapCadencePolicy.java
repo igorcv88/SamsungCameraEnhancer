@@ -8,9 +8,13 @@ final class SnapCadencePolicy {
     static final long MAX_60FPS_DURATION_NS = 16_700_000L;
 
     static boolean target(String model, int sdk, String firmware, long version, String hash) {
-        return "SM-S938B".equals(model) && sdk == 37 && firmware != null
-                && firmware.endsWith("S938BXXUCDZIF") && version == 323222L
+        return targetDevice(model, sdk, firmware) && version == 323222L
                 && "f9b88179d95a07dbb24f202606edabbf79d9c732ddd33c562153140116cd7e4e".equals(hash);
+    }
+
+    static boolean targetDevice(String model, int sdk, String firmware) {
+        return "SM-S938B".equals(model) && sdk == 37 && firmware != null
+                && firmware.endsWith("S938BXXUCDZIF");
     }
 
     static boolean stockRange(int lower, int upper) {

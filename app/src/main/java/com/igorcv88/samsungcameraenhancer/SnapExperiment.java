@@ -43,6 +43,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -69,6 +70,7 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
     private final Map<CameraDevice, Map<Surface, Boolean>> observedOutputs = weakMap();
     private final AuditPolicy.Sampler captureLog = new AuditPolicy.Sampler(0, 120);
     private final AuditPolicy.Sampler repeatLog = new AuditPolicy.Sampler(150, 120);
+    private final AuditPolicy.Sampler topologyProbe = new AuditPolicy.Sampler(0, 1);
     private final AuditPolicy.Sampler sensorLog = new AuditPolicy.Sampler(500, 100);
     private final Map<Surface, TimestampSeries> sensorTimestamps = weakMap();
     private final Map<Surface, Boolean> frontPrivateOutputs = weakMap();
@@ -96,7 +98,7 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
     private Field logicalSettings;
     private Method setMetadata;
     private Method requestTargets;
-    private Field settingsBuilder;
+    private Field sessionColor;
 
     private record ReaderOutput(int format, Size size) {
         @Override public String toString() { return format + "/" + size; }
@@ -124,30 +126,40 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         XposedBridge.hookMethod(attach, after("attach", p -> {
             if (!(p.args[0] instanceof Context context) || !SnapProfile.PACKAGE.equals(context.getPackageName())) return;
             SnapProfile.Mode selected = SnapProfile.read(context);
-            if (selected != SnapProfile.Mode.STOCK) {
-                long version = context.getPackageManager().getPackageInfo(SnapProfile.PACKAGE, 0).getLongVersionCode();
-                String hash = apkHash(context.getApplicationInfo().sourceDir);
-                if (!SnapCadencePolicy.target(Build.MODEL, Build.VERSION.SDK_INT, Build.VERSION.INCREMENTAL, version, hash)
-                        && !SnapCadencePolicy.target(Build.MODEL, Build.VERSION.SDK_INT, Build.DISPLAY, version, hash)) {
-                    log("unsupported_build profile=" + selected);
-                    return;
-                }
+            boolean verified = verifiedBuild(context);
+            if (selected != SnapProfile.Mode.STOCK && !verified) {
+                log("unsupported_build profile=" + selected);
+                return;
             }
-            new SnapExperiment(selected, context, lp.classLoader).install();
+            new SnapExperiment(selected, context, lp.classLoader).install(verified);
         }));
     }
 
-    private void install() throws Exception {
-        if (profile == SnapProfile.Mode.FPS_60) {
-            resolveCaptureRequests();
-            installSourceSize();
+    private static boolean verifiedBuild(Context context) {
+        String firmware = Build.VERSION.INCREMENTAL;
+        if (!SnapCadencePolicy.targetDevice(Build.MODEL, Build.VERSION.SDK_INT, firmware)) firmware = Build.DISPLAY;
+        if (!SnapCadencePolicy.targetDevice(Build.MODEL, Build.VERSION.SDK_INT, firmware)) return false;
+        try {
+            long version = context.getPackageManager().getPackageInfo(SnapProfile.PACKAGE, 0).getLongVersionCode();
+            String hash = apkHash(context.getApplicationInfo().sourceDir);
+            return SnapCadencePolicy.target(Build.MODEL, Build.VERSION.SDK_INT, firmware, version, hash);
+        } catch (Exception unavailable) {
+            failure("verify_build", unavailable);
+            return false;
         }
+    }
+
+    private void install(boolean verified) throws Exception {
+        if (profile == SnapProfile.Mode.FPS_60) resolveCaptureRequests();
+        requestTargets = accessibleMethod(CaptureRequest.class, "getTargets");
         installReaders();
         installCadenceObservers();
-        requestTargets = accessibleMethod(CaptureRequest.class, "getTargets");
         installSessionObservers();
         installMuxerObserver();
-        installVdisObserver();
+        if (verified) {
+            installVdisObserver();
+            SnapQualityTrace.install(loader, () -> FRONT.equals(selectedCamera));
+        }
         if (profile == SnapProfile.Mode.VIDEO_RECORD && Build.VERSION.SDK_INT >= 35) installVideoRecordRoute();
         hook(CameraManager.class, "openCamera", before("camera_open", p -> {
             if (p.args[0] instanceof String id) {
@@ -159,16 +171,18 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         }));
         if (profile == SnapProfile.Mode.VDIS_30 || profile == SnapProfile.Mode.FPS_60) {
             Class<?> device = Class.forName("android.hardware.camera2.impl.CameraDeviceImpl");
-            hook(device, "createCaptureRequest", after("builder", p -> {
-                if (p.thisObject instanceof CameraDevice camera
-                        && FRONT.equals(camera.getId())
-                        && p.getResult() instanceof CaptureRequest.Builder builder) builders.put(builder, camera);
-            }));
+            if (profile == SnapProfile.Mode.VDIS_30) {
+                hook(device, "createCaptureRequest", after("builder", p -> {
+                    if (p.thisObject instanceof CameraDevice camera
+                            && FRONT.equals(camera.getId())
+                            && p.getResult() instanceof CaptureRequest.Builder builder) builders.put(builder, camera);
+                }));
+                installVendorSdk();
+            }
             hook(device, "close", after("camera_close", p -> {
                 SessionArm current = active;
                 if (current != null && current.device == p.thisObject) resetSensor(null);
             }));
-            installVendorSdk();
             if (profile == SnapProfile.Mode.FPS_60) installFrameRate(device);
             mutationsReady = true;
         }
@@ -299,23 +313,19 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         setMetadata = metadata.getDeclaredMethod("set", CaptureRequest.Key.class, Object.class);
         if (setMetadata.getReturnType() != void.class) throw new IllegalStateException("metadata_setter");
         setMetadata.setAccessible(true);
-        settingsBuilder = Class.forName("y1b", false, loader).getDeclaredField("c");
-        settingsBuilder.setAccessible(true);
-        if (settingsBuilder.getType() != CaptureRequest.Builder.class) throw new IllegalStateException("builder");
+        sessionColor = SessionConfiguration.class.getDeclaredField("mColorSpace");
+        sessionColor.setAccessible(true);
     }
 
     private void installFrameRate(Class<?> deviceClass) throws Exception {
         // The OEM input topology can be checked only after the app constructs the outputs.
         Method createSession = deviceClass.getDeclaredMethod("createCaptureSession", SessionConfiguration.class);
         XposedBridge.hookMethod(createSession, around("session", this::prepareSession, p -> {
-            if (p.getObjectExtra("stock") instanceof CaptureRequest stock
+            if (p.hasThrowable() && p.getObjectExtra("candidate") instanceof SessionArm candidate
                     && p.args[0] instanceof SessionConfiguration config) {
-                config.setSessionParameters(stock);
-                if (p.hasThrowable() && p.getObjectExtra("candidate") instanceof SessionArm candidate) {
-                    pending.remove(config.getStateCallback(), candidate);
-                    if (latestCandidate == candidate) latestCandidate = null;
-                    log("fps_session_dispatch_failed");
-                }
+                pending.remove(config.getStateCallback(), candidate);
+                if (latestCandidate == candidate) latestCandidate = null;
+                log("fps_session_dispatch_failed");
             }
         }));
         Class<?> sessionClass = Class.forName("android.hardware.camera2.impl.CameraCaptureSessionImpl");
@@ -323,18 +333,6 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         hook(sessionClass, "setSingleRepeatingRequest", before("repeat", this::repeat));
         hook(sessionClass, "setRepeatingBurst", before("burst", this::repeat));
         hook(sessionClass, "setRepeatingBurstRequests", before("burst", this::repeat));
-        Class<?> selector = Class.forName("l601", false, loader);
-        Class<?> phase = settingsBuilder.getDeclaringClass();
-        Class<?> range = Class.forName("xnl0", false, loader);
-        Constructor<?> newRange = range.getDeclaredConstructor(Comparable.class, Comparable.class);
-        newRange.setAccessible(true);
-        Method choose = selector.getDeclaredMethod("a", Object.class, phase);
-        XposedBridge.hookMethod(choose, before("app_fps_setting", p -> {
-            SessionArm current = active;
-            if (mutationsReady && current != null && FRONT.equals(selectedCamera) && range.isInstance(p.args[0])
-                    && builders.get(settingsBuilder.get(p.args[1])) == current.device)
-                p.args[0] = newRange.newInstance(60, 60);
-        }));
     }
 
     private void prepareSession(XC_MethodHook.MethodHookParam p) throws Exception {
@@ -353,49 +351,91 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
             if (reader == null || reader.format != ImageFormat.PRIVATE) continue;
             Size size = reader.size;
             if (candidate != null || !SnapCadencePolicy.sourceSize(size.getWidth(), size.getHeight())) {
-                log("fps_session_skipped private_size=" + size);
+                log("fps_session_skipped reason=preserve_native_reader private_size=" + size);
                 return;
             }
             candidate = surface;
         }
         CaptureRequest stock = config.getSessionParameters();
-        if (candidate == null || stock == null || !targets(stock).isEmpty() && !targets(stock).contains(candidate)) {
+        if (candidate == null || stock == null || !targets(stock).isEmpty() && !isPrivateOnly(stock, candidate)) {
             log("fps_session_skipped reason=unrecognized_topology");
             return;
         }
         CaptureRequest changed = requestAt60(stock);
         if (changed == null) return;
+        SessionConfiguration proposedConfig = copySession(config, config.getOutputConfigurations(), changed);
+        try {
+            if (!device.isSessionConfigurationSupported(proposedConfig)) {
+                log("fps_session_initial_rejected fallback=stock");
+                probeReducedTopology(device, config, candidate, changed);
+                return;
+            }
+        } catch (UnsupportedOperationException unavailable) {
+            log("fps_session_query_unavailable fallback=stock");
+            return;
+        } catch (IllegalArgumentException rejected) {
+            log("fps_session_invalid fallback=stock");
+            return;
+        }
         CameraCaptureSession.StateCallback callback = config.getStateCallback();
         registerCallback(callback);
-        config.setSessionParameters(changed);
-        boolean dispatch = false;
+        SessionArm proposed = new SessionArm(device, candidate);
+        latestCandidate = proposed;
+        pending.put(callback, proposed);
+        p.setObjectExtra("candidate", proposed);
+        p.args[0] = proposedConfig;
+        log("fps_session_requested ae=" + RANGE_60
+                + " private=1920x1080 outputs=" + config.getOutputConfigurations().size());
+    }
+
+    @TargetApi(33)
+    private void probeReducedTopology(CameraDevice device, SessionConfiguration stock, Surface source,
+                                      CaptureRequest fixed) throws Exception {
+        List<OutputConfiguration> original = stock.getOutputConfigurations();
+        if (original.size() != 4 || !topologyProbe.take(SystemClock.elapsedRealtime())) return;
+        Map<Integer, OutputConfiguration> byFormat = new HashMap<>();
+        for (OutputConfiguration output : original) {
+            ReaderOutput reader = readerOutputs.get(output.getSurface());
+            if (output.getSurfaces().size() != 1 || reader == null
+                    || byFormat.put(reader.format, output) != null) return;
+            if (output.getSurface() != source && !knownRouteOutput(reader, output.getStreamUseCase())) return;
+        }
+        OutputConfiguration privateOutput = byFormat.get(ImageFormat.PRIVATE);
+        if (privateOutput == null || privateOutput.getSurface() != source
+                || !byFormat.containsKey(ImageFormat.YUV_420_888)
+                || !byFormat.containsKey(ImageFormat.JPEG) || !byFormat.containsKey(ImageFormat.RAW10)) return;
+
+        // Camera2 support queries use the real app surfaces and are isolated
+        // from the original SessionConfiguration and session parameters.
+        queryTopology(device, stock, "all_stock", original, stock.getSessionParameters());
+        List<OutputConfiguration> privateOnly = List.of(privateOutput);
+        queryTopology(device, stock, "private_stock", privateOnly, stock.getSessionParameters());
+        queryTopology(device, stock, "private_fixed60", privateOnly, fixed);
+        for (int format : new int[]{ImageFormat.YUV_420_888, ImageFormat.JPEG, ImageFormat.RAW10}) {
+            List<OutputConfiguration> reduced = new ArrayList<>(original);
+            reduced.remove(byFormat.get(format));
+            queryTopology(device, stock, "omit_" + format + "_fixed60", reduced, fixed);
+        }
+    }
+
+    private SessionConfiguration copySession(SessionConfiguration stock, List<OutputConfiguration> outputs,
+                                             CaptureRequest parameters) throws ReflectiveOperationException {
+        SessionConfiguration candidate = new SessionConfiguration(stock.getSessionType(), outputs,
+                stock.getExecutor(), stock.getStateCallback());
+        sessionColor.setInt(candidate, sessionColor.getInt(stock));
+        candidate.setSessionParameters(parameters);
+        return candidate;
+    }
+
+    private void queryTopology(CameraDevice device, SessionConfiguration stock, String label,
+                               List<OutputConfiguration> outputs, CaptureRequest parameters) throws Exception {
+        SessionConfiguration candidate = copySession(stock, outputs, parameters);
         try {
-            // The R1 physical session rejected fixed AE in its initial
-            // parameters. Preserve the admitted stock topology and test
-            // fixed AE only after onConfigured, as a separate late probe.
-            boolean lateOnly = false;
-            try {
-                if (!device.isSessionConfigurationSupported(config)) {
-                    config.setSessionParameters(stock);
-                    lateOnly = true;
-                    log("fps_session_initial_rejected fallback=late_only");
-                }
-            } catch (UnsupportedOperationException e) {
-                config.setSessionParameters(stock);
-                lateOnly = true;
-                log("fps_session_query_unavailable fallback=late_only");
-            }
-            SessionArm proposed = new SessionArm(device, candidate);
-            latestCandidate = proposed;
-            pending.put(callback, proposed);
-            p.setObjectExtra("candidate", proposed);
-            p.setObjectExtra("stock", stock);
-            dispatch = true;
-            log("fps_session_requested phase=" + (lateOnly ? "late_only" : "initial_and_late")
-                    + " ae=" + (lateOnly ? stock.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE) : RANGE_60)
-                    + " private=1920x1080 outputs=" + config.getOutputConfigurations().size());
-        } finally {
-            if (!dispatch) config.setSessionParameters(stock);
+            boolean supported = device.isSessionConfigurationSupported(candidate);
+            log("fps_topology_probe variant=" + label + " supported=" + supported
+                    + " outputs=" + outputs.size() + " ae=" + parameters.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE));
+        } catch (IllegalArgumentException rejected) {
+            log("fps_topology_probe variant=" + label + " rejected_argument=true outputs=" + outputs.size());
         }
     }
 
@@ -436,19 +476,24 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         SessionArm current = active;
         if (!mutationsReady || !(p.thisObject instanceof CameraCaptureSession session) || current == null
                 || !FRONT.equals(selectedCamera) || armed.get(session) != current) return;
-        if (p.args[0] instanceof CaptureRequest request && targets(request).contains(current.source)) {
+        if (p.args[0] instanceof CaptureRequest request && isPrivateOnly(request, current.source)) {
             CaptureRequest replacement = requestAt60(request);
             if (replacement != null) p.args[0] = replacement;
         } else if (p.args[0] instanceof java.util.List<?> list && !list.isEmpty()) {
             var copied = new ArrayList<CaptureRequest>();
             for (Object item : list) {
-                if (!(item instanceof CaptureRequest request) || !targets(request).contains(current.source)) return;
+                if (!(item instanceof CaptureRequest request) || !isPrivateOnly(request, current.source)) return;
                 CaptureRequest replacement = requestAt60(request);
                 if (replacement == null) return;
                 copied.add(replacement);
             }
             p.args[0] = copied;
         }
+    }
+
+    private boolean isPrivateOnly(CaptureRequest request, Surface source) throws ReflectiveOperationException {
+        Collection<?> requestSurfaces = targets(request);
+        return requestSurfaces.size() == 1 && requestSurfaces.contains(source);
     }
 
     private Collection<?> targets(CaptureRequest request) throws ReflectiveOperationException {
@@ -485,36 +530,6 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
                 && rates != null && Arrays.asList(rates).contains(RANGE_60) && streams != null
                 && SnapCadencePolicy.sixtyCapable(streams.getOutputMinFrameDuration(
                         ImageFormat.PRIVATE, new Size(SnapCadencePolicy.WIDTH, SnapCadencePolicy.HEIGHT)));
-    }
-
-    private void installSourceSize() throws Exception {
-        // ed8.run case 0 feeds the same ddn0 to the reader allocator and fn9.c.
-        Class<?> task = Class.forName("ed8", false, loader);
-        Class<?> dimensions = Class.forName("ddn0", false, loader);
-        Constructor<?> size = dimensions.getDeclaredConstructor(int.class, int.class);
-        size.setAccessible(true);
-        Method width = dimensions.getMethod("getWidth");
-        Method height = dimensions.getMethod("getHeight");
-        Field action = task.getDeclaredField("a");
-        Field streamSize = task.getDeclaredField("I");
-        action.setAccessible(true);
-        streamSize.setAccessible(true);
-        if (action.getType() != int.class) throw new IllegalStateException("reader_action");
-        Method run = task.getDeclaredMethod("run");
-        XposedBridge.hookMethod(run, around("reader_allocator", p -> {
-            if (!mutationsReady || action.getInt(p.thisObject) != 0 || !FRONT.equals(selectedCamera)) return;
-            Object current = streamSize.get(p.thisObject);
-            if (!dimensions.isInstance(current)
-                    || !SnapCadencePolicy.qhdInput((int) width.invoke(current), (int) height.invoke(current))
-                    || !supportsFixed60()) return;
-            Object changed = size.newInstance(SnapCadencePolicy.WIDTH, SnapCadencePolicy.HEIGHT);
-            streamSize.set(p.thisObject, changed);
-            p.setObjectExtra("stock_size", current);
-            log("reader_dimensions_requested 2560x1440_to_1920x1080");
-        }, p -> {
-            Object stock = p.getObjectExtra("stock_size");
-            if (stock != null) streamSize.set(p.thisObject, stock);
-        }));
     }
 
     private void installReaders() {
@@ -631,14 +646,46 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
     private void installVdisObserver() {
         try {
             Class<?> processor = Class.forName(SDK + "processors.video.SCameraVideoVDISProcessor", false, loader);
-            hook(processor, "initialize", after("sdk_video_vdis", p -> {
-                if (!p.hasThrowable() && FRONT.equals(selectedCamera) && p.args.length == 1 && p.args[0] != null)
-                    log("sdk_video_vdis_initialize processor=" + id(p.thisObject)
-                            + " config=" + p.args[0].getClass().getSimpleName());
+            Class<?> config = Class.forName(SDK + "config.SVideoConfig", false, loader);
+            Method cameraId = config.getMethod("getCameraId");
+            Method videoProfile = config.getMethod("getCurrentVideoProfile");
+            Method initialize = processor.getMethod("initialize", config);
+            XposedBridge.hookMethod(initialize, after("sdk_video_vdis", p -> {
+                if (p.hasThrowable() || !config.isInstance(p.args[0]) || !FRONT.equals(cameraId.invoke(p.args[0]))) return;
+                Object selected = videoProfile.invoke(p.args[0]);
+                log("sdk_video_vdis_initialize processor=" + id(p.thisObject) + " profile=" + selected);
             }));
-        } catch (ClassNotFoundException unavailable) {
-            log("sdk_video_vdis_observer_unavailable");
+            if (profile == SnapProfile.Mode.VDIS_30) installVdisProfileQuery();
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            log("sdk_video_vdis_observer_unavailable error=" + unavailable.getClass().getSimpleName());
         }
+    }
+
+    private void installVdisProfileQuery() throws ReflectiveOperationException {
+        Class<?> sdk = Class.forName(SDK + "SCamera", false, loader);
+        Class<?> processorType = Class.forName(SDK + "processors.SProcessor", false, loader);
+        Object vdis = processorType.getField("TYPE_VIDEO_VDIS_PROCESSOR").get(null);
+        Method instance = sdk.getMethod("getInstance");
+        Method profiles = sdk.getMethod("getSupportedVideoProfiles", Context.class, String.class, processorType);
+
+        Class<?> captureProcessor = Class.forName(SDK + "processors.effect.SCameraCaptureProcessor", false, loader);
+        Class<?> config = Class.forName(SDK + "config.SProcessorConfig", false, loader);
+        Method cameraId = config.getMethod("getCameraId");
+        Method context = config.getMethod("getContext");
+        Method initialize = captureProcessor.getMethod("initialize", config);
+        AuditPolicy.Sampler once = new AuditPolicy.Sampler(0, 1);
+        XposedBridge.hookMethod(initialize, after("sdk_vdis_profiles", p -> {
+            Object input = p.args[0];
+            if (p.hasThrowable() || !config.isInstance(input) || !FRONT.equals(cameraId.invoke(input))
+                    || !once.take(SystemClock.elapsedRealtime())) return;
+            Object available = profiles.invoke(instance.invoke(null), context.invoke(input), FRONT, vdis);
+            if (!(available instanceof List<?> list)) {
+                log("sdk_vdis_profiles result=unavailable");
+                return;
+            }
+            log("sdk_vdis_profiles count=" + list.size() + " profiles="
+                    + list.subList(0, Math.min(list.size(), 24)));
+        }));
     }
 
     private void installCadenceObservers() {
@@ -654,6 +701,8 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
                 if (sensorLog.take(SystemClock.elapsedRealtime()))
                     log("sensor_sample surface=" + id(surface) + " timestamp_ns=" + timestamp
                             + " frame_duration_ns=" + result.get(CaptureResult.SENSOR_FRAME_DURATION)
+                            + " exposure_ns=" + result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                            + " result_ae=" + result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)
                             + " crop=" + result.get(CaptureResult.SCALER_CROP_REGION));
             }
             if (profile != SnapProfile.Mode.FPS_60) return;
