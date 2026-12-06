@@ -13,9 +13,10 @@ final class SnapProfile {
 
     enum Mode {
         STOCK("Snapchat original", "Captura e exportação do Snapchat com telemetria."),
+        NATIVE_QHD("Preservar QHD nativo", "Mantém QHD quando a frontal entrega QHD e o Snapchat solicita essa resolução."),
         VDIS_30("Sonda VDIS Samsung", "Solicita o flag Samsung no EffectProcessor. A estabilização ainda precisa ser demonstrada."),
         FPS_60("Sonda de cadência a 60 FPS", "Testa a negociação frontal em FHD. O R3 anterior mediu 30 quadros por segundo."),
-        VIDEO_RECORD("Roteamento VIDEO_RECORD", "Consulta a rota Samsung para a saída PRIVATE original, com qualidade e VDIS escolhidos pelo Snapchat.");
+        VIDEO_RECORD("Roteamento VIDEO_RECORD", "Testa a rota Samsung na saída PRIVATE original, com qualidade e VDIS escolhidos pelo Snapchat.");
 
         final String label;
         final String description;

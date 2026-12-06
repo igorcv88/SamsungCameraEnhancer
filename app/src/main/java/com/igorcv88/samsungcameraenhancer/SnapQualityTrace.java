@@ -1,5 +1,7 @@
 package com.igorcv88.samsungcameraenhancer;
 
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.SystemClock;
@@ -22,12 +24,13 @@ final class SnapQualityTrace {
     private final Method height;
     private final Class<?> size;
 
-    static void install(ClassLoader loader, BooleanSupplier frontSelected) {
+    static void install(ClassLoader loader, BooleanSupplier frontSelected, BooleanSupplier nativeQhd) {
         try {
             SnapQualityTrace trace = new SnapQualityTrace(loader, frontSelected);
             trace.installRecorder();
             trace.installConfig();
             trace.installRecorderFormat();
+            if (nativeQhd != null) trace.installQhdSelector(nativeQhd);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             log("quality_observer_unavailable error=" + unavailable.getClass().getSimpleName());
         }
@@ -105,6 +108,73 @@ final class SnapQualityTrace {
                 }
             }
         });
+    }
+
+    private void installQhdSelector(BooleanSupplier nativeQhd) throws ReflectiveOperationException {
+        if (!hasQhdEncoder()) {
+            log("quality_qhd_skipped reason=codec_capability");
+            return;
+        }
+        Class<?> recorder = Class.forName("lvo0", false, loader);
+        Class<?> options = Class.forName("dga", false, loader);
+        Class<?> provider = Class.forName("nli0", false, loader);
+        Class<?> camera = Class.forName("ito0", false, loader);
+        Method choose = recorder.getDeclaredMethod("z", size, options, boolean.class, boolean.class);
+        Method select = provider.getDeclaredMethod("c", camera, size);
+        if (choose.getReturnType() != void.class || select.getReturnType() != size)
+            throw new NoSuchMethodException("QHD selector");
+        ThreadLocal<Boolean> recordingSelection = new ThreadLocal<>();
+        XposedBridge.hookMethod(choose, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                p.setObjectExtra("qhd_selection_parent", recordingSelection.get());
+                // Scope the provider to an actual native QHD recording request.
+                try {
+                    recordingSelection.set(Boolean.TRUE.equals(p.args[2]) && nativeQhd.getAsBoolean()
+                            && qhd(p.args[0]));
+                } catch (ReflectiveOperationException unavailable) {
+                    recordingSelection.set(false);
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.getObjectExtra("qhd_selection_parent") instanceof Boolean parent)
+                    recordingSelection.set(parent);
+                else recordingSelection.remove();
+            }
+        });
+        XposedBridge.hookMethod(select, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.hasThrowable() || !Boolean.TRUE.equals(recordingSelection.get())
+                        || !nativeQhd.getAsBoolean()) return;
+                try {
+                    if (!qhd(p.args[1]) || !size.isInstance(p.getResult())
+                            || !SnapCadencePolicy.sourceSize((int) width.invoke(p.getResult()),
+                                    (int) height.invoke(p.getResult()))) return;
+                    p.setResult(p.args[1]);
+                    log("quality_qhd_selected provider=Prefer1080pVideoResolutionProvider size=2560x1440");
+                } catch (ReflectiveOperationException unavailable) {
+                    log("quality_qhd_skipped reason=selector_dimensions");
+                }
+            }
+        });
+    }
+
+    private boolean qhd(Object value) throws ReflectiveOperationException {
+        return size.isInstance(value) && SnapCadencePolicy.qhdInput(
+                (int) width.invoke(value), (int) height.invoke(value));
+    }
+
+    private static boolean hasQhdEncoder() {
+        for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.ALL_CODECS).getCodecInfos()) {
+            if (!codec.isEncoder() || !codec.isHardwareAccelerated() || !codec.getName().equals("c2.qti.hevc.encoder"))
+                continue;
+            MediaCodecInfo.CodecCapabilities caps = codec.getCapabilitiesForType("video/hevc");
+            for (int color : caps.colorFormats)
+                if (color == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                        && caps.getVideoCapabilities() != null
+                        && caps.getVideoCapabilities().areSizeAndRateSupported(2560, 1440, 30)) return true;
+        }
+        return false;
     }
 
     private String dimensions(Object value) throws ReflectiveOperationException {
