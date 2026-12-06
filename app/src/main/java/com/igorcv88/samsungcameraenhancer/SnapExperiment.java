@@ -229,12 +229,20 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
                 log("video_record_route_skipped reason=query_unavailable");
                 return;
             }
+            CameraCaptureSession.StateCallback callback = stock.getStateCallback();
+            registerCallback(callback);
+            SessionArm request = new SessionArm(device, privateOutput.getSurface());
+            pending.put(callback, request);
+            latestCandidate = request;
+            p.setObjectExtra("r3_video_record_candidate", request);
             p.args[0] = candidate;
-            p.setObjectExtra("r3_video_record_candidate", true);
             log("video_record_route_requested surface=" + id(privateOutput.getSurface()) + " use_case=" + video);
         }, p -> {
-            if (Boolean.TRUE.equals(p.getObjectExtra("r3_video_record_candidate")) && p.hasThrowable())
+            if (p.getObjectExtra("r3_video_record_candidate") instanceof SessionArm request
+                    && p.hasThrowable() && p.args[0] instanceof SessionConfiguration candidate) {
+                pending.remove(candidate.getStateCallback(), request);
                 log("video_record_route_dispatch_failed error=" + p.getThrowable().getClass().getSimpleName());
+            }
         }));
     }
 
@@ -397,14 +405,31 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         XposedBridge.hookMethod(m, before("configured", p -> {
             if (!(p.thisObject instanceof CameraCaptureSession.StateCallback c)
                     || !(p.args[0] instanceof CameraCaptureSession session)) return;
-            SessionArm request = pending.remove(c);
-            if (request != null && request == latestCandidate && request.device == session.getDevice() && FRONT.equals(selectedCamera)) {
-                armed.put(session, request);
-                resetSensor(request);
-                log("fps_session_configured source=" + id(request.source));
+            SessionArm request = pending.get(c);
+            if (request != null && request == latestCandidate && request.device == session.getDevice()
+                    && FRONT.equals(selectedCamera) && pending.remove(c, request)) {
+                if (profile == SnapProfile.Mode.VIDEO_RECORD) {
+                    log("video_record_route_configured session=" + id(session) + " surface=" + id(request.source));
+                } else {
+                    armed.put(session, request);
+                    resetSensor(request);
+                    log("fps_session_configured source=" + id(request.source));
+                }
             }
         }));
         callbackMethods.add(m);
+        if (profile == SnapProfile.Mode.VIDEO_RECORD) {
+            Method failed = callback.getClass().getMethod("onConfigureFailed", CameraCaptureSession.class);
+            if (callbackMethods.add(failed)) {
+                XposedBridge.hookMethod(failed, before("video_record_configure_failed", p -> {
+                    if (!(p.thisObject instanceof CameraCaptureSession.StateCallback c)
+                            || !(p.args[0] instanceof CameraCaptureSession session)) return;
+                    SessionArm request = pending.get(c);
+                    if (request != null && request.device == session.getDevice() && pending.remove(c, request))
+                        log("video_record_route_configure_failed surface=" + id(request.source));
+                }));
+            }
+        }
     }
 
     private void repeat(XC_MethodHook.MethodHookParam p) throws Exception {
@@ -589,6 +614,17 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
             TimestampSeries series = tracks.get(track);
             if (series != null) series.sample(info.presentationTimeUs * 1000L, "mux track=" + track, p.thisObject);
         }));
+        try {
+            Class<?> factory = Class.forName("com.snapchat.client.mediaengine.IMediaProcessorFactory$CppProxy",
+                    false, loader);
+            hook(factory, "createMediaMuxer", after("native_muxer", p -> {
+                Object muxer = p.getResult();
+                if (muxer != null && FRONT.equals(selectedCamera))
+                    log("native_muxer_created muxer=" + id(muxer) + " class=" + muxer.getClass().getSimpleName());
+            }));
+        } catch (ClassNotFoundException unavailable) {
+            log("native_muxer_observer_unavailable");
+        }
     }
 
     private void installVdisObserver() {
