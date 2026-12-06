@@ -39,3 +39,75 @@ R2 contains two START build records and duplicate metadata observers in the same
 Snapchat: AE [60,60] reached the request and result after the late-only path, but sensor frameDuration remained 33333333 ns and reader/EGL/codec remained ~30 fps. Actual topology lines 969–972: PRIVATE 1920x1080, YUV 2560x1440, BLOB/JPEG 2560x1440, RAW10 4000x3000. Original camera 1 capability dump in SamsungCamera_Audit.zip, android.scaler.availableMinFrameDurations: PRIVATE 1920x1080=16666666 ns; YUV 2560x1440=33333333 ns; BLOB 2560x1440=33333333 ns; RAW10 4000x3000=33333333 ns. The observed topology therefore does not advertise 60 FPS across all outputs. Investigate and correct negotiation of auxiliary outputs in the original SDK/app path; preserve photo/lens/export consumers. Do not just write AE60 again or force encoder metadata. VDIS ON reached the SDK but no margin or physical benefit; the active SCameraEffectProcessor route did not demonstrate functioning SCameraVideoVDISProcessor negotiation. Investigate actual margin/crop and processor choice. User reports HD option exports FHD with VDIS30, and original profile can export QHD. The R2 VDIS30 reader is QHD but the primary encoder is FHD (lines 3112, 3155); R10 also had FHD primary encoder, so current evidence cannot identify the export downgrade or prove its cause. Trace native quality selection, any Handsets interaction, SVideoProfile and final muxer; preserve chosen resolution and color. No speculative dimension/VDIS mutations in this commit.
 
 Samsung: verify R15 one-shot alignment in multiple consecutive videos and photo opt-in. Further Work priority: UniHAL selfie-tone condition (R14 full line 7574), actual stream-use-case/HAL admission, and preserve native photo JPEG quality. Do not broaden to Pro, Expert RAW, portrait or rear.
+
+## R3 — negociação, VDIS e diagnóstico da exportação
+
+Base da main: `61fffe1faa9ce80ebd3579731160f26ab211f8b78e11b8ccc47a0bc53d09ed8c`. A série R3 altera apenas o código executado pelo módulo Snapchat e este relatório. O perfil de referência continua sendo **Snapchat original**. O perfil **Roteamento VIDEO_RECORD** é independente dos perfis R2, que continuam disponíveis para reproduzir as medições anteriores.
+
+### Sessão da câmera frontal
+
+| Saída no R2 | Use case | Mínimo anunciado no tamanho | Evidência sobre a finalidade |
+| --- | ---: | ---: | --- |
+| PRIVATE 1920×1080 | 0 | 16.666.666 ns | Reader que entrega o HardwareBuffer ao caminho gráfico do Snapchat |
+| YUV 2560×1440 | 131072 | 33.333.333 ns | Reader auxiliar observado durante inicialização do EffectProcessor |
+| JPEG 2560×1440 | 131072 | 33.333.333 ns | Reader auxiliar compatível com saída de foto |
+| RAW10 4000×3000 | 131072 | 33.333.333 ns | Reader auxiliar. É o único tamanho RAW10 anunciado pela câmera 1 |
+
+Em JADX, `ego0.a` envolve as superfícies do Snapchat em `SOutputConfiguration(surface, 0)` e passa a lista para `SCameraCaptureProcessor.createSessionConfiguration`. O valor 131072 aparece depois dessa fronteira. `i5n0.e` e `csn0.a` passam callbacks pelo SDK antes de enviar, respectivamente, request repetido e captura pontual. `ndf0.invoke` também chama uma captura especializada do SDK. O R10 registrou a criação dos três readers junto ao EffectProcessor mesmo com Super Night desligado. A presença na configuração estabelece que os streams foram negociados. O teste de alvos é necessário para saber quais recebem requests enquanto o vídeo, a fotografia e as lentes estão em uso. A ausência de um alvo nas amostras Java ainda deixa em aberto pedidos internos do delegador e restrições impostas pela configuração.
+
+O mapa público individual admite YUV e JPEG FHD a ~60 fps. Redimensionar esses readers muda a fotografia e exige acompanhar os consumidores do SDK. RAW10 não tem tamanho alternativo nessa câmera. Se RAW10 for exclusivo da fotografia, a próxima hipótese testável é uma configuração de vídeo separada, restaurando a sessão de foto junto à transição do aplicativo. A janela de reconfiguração, os callbacks e os consumidores de lentes precisam ser identificados antes dessa mudança. Uma repetição atingindo apenas o PRIVATE pode continuar limitada pelos streams já configurados.
+
+A tabela proprietária `samsung.android.scaler.availableVideoConfigurations` da câmera 1 (dump do handoff, linhas 6862–6913) contém FHD60 e UHD60, além de 3840×1644 a 60. QHD aparece a 30. Os dois últimos campos valem 25 e 0 em FHD60, e 0 e 0 em UHD60. A semântica desses campos depende do parser Samsung. O UHD60 efetivo esteve presente na Samsung nativa, com sessão e saída MediaRecorder diferentes. R15 também registrou a aplicação de use case 3 à superfície UHD nativa. Transferir a seleção de modo do sensor, o shooting mode ou o perfil UHD para uma combinação que inclui PRIVATE, YUV, JPEG e RAW precisa de evidência do HAL nessa combinação. A consulta de configuração pode omitir parâmetros de sessão conforme as capacidades e o target SDK do aplicativo. [CameraDevice](https://developer.android.com/reference/android/hardware/camera2/CameraDevice#isSessionConfigurationSupported(android.hardware.camera2.params.SessionConfiguration))
+
+### Braço independente VIDEO_RECORD
+
+O braço só admite câmera 1, dispositivo/APK/firmware conhecidos, sessão regular SDR e a configuração original de quatro saídas com PRIVATE QHD individual, YUV/JPEG QHD e RAW10 4000×3000. Exige VIDEO_RECORD anunciado e consulta positiva para a combinação com a alteração. O HAL pode rejeitar essa combinação mesmo anunciando o use case. O hook entrega a configuração original ao Camera2 se a consulta rejeitar, estiver indisponível ou a topologia diferir. Uma falha após o envio aparece como falha de dispatch ou de configuração nos logs.
+
+A alteração usa cópias das configurações, conserva o espaço de cor de sessão e mantém a identidade das superfícies dos quatro consumidores. A troca de use case ocorre exclusivamente na saída PRIVATE. AE, parâmetros VDIS e qualidade solicitada pelo aplicativo conservam os valores originais nesse braço. O R10 mostrou que `kh00.j` importa o buffer da fila de `o78`, e Ghidra confirmou o caminho da extensão nativa para EGLImage/OES. A continuidade funcional desse caminho e os valores de dataspace após a alteração dependem dos buffers devolvidos pelo HAL. A exportação QHD e a estabilidade de foto e lentes também dependem da coleta física.
+
+### VDIS nativo
+
+`pfo0.b` monta `SProcessorConfig` com contexto, dispositivo, ID e tamanho da foto. O tipo também admite tamanho e superfície de prévia. Essa é a rota `SCameraEffectProcessor` registrada nas coletas. O flag em `y5k0.A` altera o parâmetro dessa rota. O R2 confirmou `videoVdisMode=1` e `videoMode=10` nos resultados e não mostrou margem ou melhora perceptível.
+
+O SDK dentro do APK também inclui a fábrica que alcança `SCameraVideoVDISProcessor`, com inicialização `SVideoConfig` e caminho próprio de callback, sessão e request. O delegador `SemVDISProcessor10_3` envia o ID 6 e serializa `SVideoProfile` como `formato_largura_altura_fpsMin_fpsMax` para `com.samsung.android.sep.camera.video.SemVDISProcessor`, classe do framework. O delegador da captura usa outra classe do framework e preserva o tipo de stream recebido do aplicativo. `SCamera.getSupportedVideoProfiles` depende do gate de recurso e do delegador Samsung. A busca de invocações diretas na base Snapchat localizou a rota EffectProcessor. A seleção da rota VDIS de vídeo pelo aplicativo segue sem chamada direta identificada. O hook R3 registra a inicialização se ela ocorrer. O contrato do delegador efetivo no firmware, dimensões de entrada e saída, margem, crop, buffers e alimentação por sensores de movimento ainda precisam ser observados em execução. O perfil VDIS30 continua sendo a sonda do flag no EffectProcessor. A apreciação de estabilidade depende de comparar movimento na imagem exportada sob a mesma trajetória.
+
+Referências REA/JADX: inventário Snapchat `ev_447636ba84b580cdaf6d0b38c4eb85cd62026167096c70c63e146648e437b7e6`, `SProcessorConfig` `ev_9a1190c474f29fd0056bb88d428cf4fade44766557d15f986a10e7417f48882f`, `SVideoConfig` `ev_f41ae9d4ab6fd77926d812e2e2d3869af22ac6a0cd2b55bd6fb570bc235ad2a6`, processador VDIS `ev_b3a5b53f41c75a696cb61b8a9c27ee2ee7eb8869963a7d23d0eae4747b2839b7`. Ghidra: JNI `native_bindToTexture` `ev_27b24c1179a080a78b07e7236462b0f980e83f9fdbd6046385257d0baa24a472`, e análise anterior da importação OES citada acima.
+
+### HD, encoder e arquivo
+
+- **Captura:** PRIVATE QHD no controle histórico e no VDIS30 do R2. PRIVATE FHD no braço de cadência R2.
+- **Encoder na gravação:** o R8 e o R10 mostram HEVC FHD/30/8 Mbps; o R8 também mostra uma configuração posterior 544×960/29 fps. O arquivo da Galeria com QHD não pode ser explicado apenas por esses eventos.
+- **Exportação:** o controle histórico de `reference/SamsungCameraEnhancer_Work_Handoff_R1.zip` (`01_EVIDENCIAS.md` e `evidence/video_ffprobe.json`) inclui amostra Snapchat HD FHD, ~29,93 fps, 143 quadros, HEVC BT.709 e ~9,25 Mbps. A Galeria posterior mostra QHD. Como as amostras são de coletas diferentes, a relação entre VDIS30 e a regressão relatada ainda precisa de um controle pareado. A referência a `RECORDING_BITRATE_FOR_1440P` em `sh9.<clinit>` e as chaves DEX `RECORDING_RESOLUTION_OVERRIDE` e `ADAPTIVE_RECORDING_RESOLUTION_DOWNSCALE_STEP` indicam pontos de configuração. Ainda falta ligar essas chaves ao botão HD, às decisões de Handsets e ao muxer do arquivo da Galeria.
+
+`encoder_request` registra dimensões, bitrate, sinalização cromática e idade da confirmação do sensor no momento do configure. `mux_track` registra formatos das trilhas e o agregado `cadence stage=mux` amostra os PTS que chegam ao MediaMuxer Java. Um exportador nativo pode seguir outra rota. A validação do arquivo precisa rodar em qualquer caso. O estimador do log conta somente PTS positivos e crescentes dentro de cada janela. O contador de não crescentes inclui apresentações fora de ordem e precisa ser interpretado junto aos timestamps do arquivo.
+
+### Roteiro físico curto
+
+1. Instale o artefato temporário **SnapchatCaptureExperiment** do PR e habilite somente o seu escopo Snapchat. Use **Snapchat original** com HD ligado. Grave um trecho iluminado de 8–10 s com um alvo em movimento contínuo, referência neutra e uma palma visível no início e no fim. Salve pela mesma rota da Galeria em todos os perfis.
+2. Force a parada do Snapchat ao trocar de perfil. Repita com **Roteamento VIDEO_RECORD**, **30 FPS + VDIS Samsung** e **60 FPS + VDIS desligado**. No braço VIDEO_RECORD, confira antes de medir se houve `video_record_route_requested` e sessão configurada. Repita uma foto, uma lente e um trecho com câmera traseira. Se o botão HD estiver disponível nos dois primeiros perfis, faça também uma tomada curta com HD desligado para identificar a transição.
+3. Cruze `session_output` com `request_targets` pelo ID da superfície. Cruze `sensor_sample` e `reader_sample` pelo timestamp e `snap_texture_import` pelo reader, imagem e HardwareBuffer. Use a identidade da EGL window e do codec para separar o encoder da tomada dos encoders posteriores. Compare com `mux_track` e com o MP4 exportado. Os logs registram tempos em domínios diferentes: calcule cadência em cada estágio e use as identidades disponíveis para ligar os estágios antes de calcular qualquer deslocamento.
+
+No Termux, substitua o nome do perfil e o caminho do arquivo a cada coleta.
+
+```sh
+profile=stock-hd
+out="/sdcard/Download/SCE_R3_${profile}"
+su -c 'am force-stop com.snapchat.android'
+su -c "logcat -b main -v threadtime -T 1 SCESnap:I SCEAudit:I '*:S'" \
+  | grep --line-buffered -E 'SCESnap:.*(armed|session_output|request_targets|video_record_route|fps_session|sensor_|reader_|encoder_|cadence|mux_track|sdk_vdis|sdk_video_vdis)|SCEAudit:.*(configured|videoVdis|videoMode|[Mm]argin|snap_texture_import|snap_texture_draw)' \
+  > "${out}.log"
+```
+
+Depois de interromper a coleta, extraia a contagem de quadros decodificados, os timestamps por quadro e a descrição de ambas as trilhas. O comando de hash é opcional e procura igualdade exata entre imagens decodificadas consecutivas. Use o alvo em movimento para avaliar também duplicatas que a codificação com perdas tornou diferentes.
+
+```sh
+clip="/sdcard/Download/SCE_R3_stock-hd.mp4"
+ffprobe -v error -count_frames -show_streams -show_format -of json "$clip" > "${out}.streams.json"
+ffprobe -v error -select_streams v:0 -show_frames \
+  -show_entries frame=best_effort_timestamp_time,duration_time -of csv=p=0 "$clip" > "${out}.frames.csv"
+ffprobe -v error -show_packets -show_entries packet=stream_index,pts_time,duration_time,size \
+  -of csv=p=0 "$clip" > "${out}.packets.csv"
+ffmpeg -v error -i "$clip" -map 0:v:0 -an -fps_mode passthrough -f framemd5 "${out}.framemd5"
+```
+
+A hipótese de 60 reais requer deltas próximos de 16,7 ms no sensor e no MP4, ~60 imagens distintas/s em movimento e confirmação do sensor antes do encoder. Compare o primeiro e o último PTS das trilhas, verifique as palmas para medir o sincronismo perceptível, e registre resolução, bitrate e primárias/faixa/transferência/matriz. A paridade de cor requer ainda avaliação visual da cena pareada. O perfil combinado depende da confirmação independente de cadência e estabilização efetivas.

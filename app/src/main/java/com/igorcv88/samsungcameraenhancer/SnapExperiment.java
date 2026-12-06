@@ -723,7 +723,7 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         }
     }
 
-    private void cadence(Map<Object, TimestampSeries> counters, Object key, long timestamp, String stage) {
+    private <K> void cadence(Map<K, TimestampSeries> counters, K key, long timestamp, String stage) {
         if (key != null) counters.computeIfAbsent(key, ignored -> new TimestampSeries()).sample(timestamp, stage, key);
     }
 
