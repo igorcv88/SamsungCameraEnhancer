@@ -1,4 +1,5 @@
 <resources>
+    <string name="camera_enhancer_name" translatable="false">Camera Enhancer</string>
     <string name="front_video_title" translatable="false">SamsungCameraEnhancer\n%1$s</string>
     <string name="profile_stock">Original Samsung</string>
     <string name="profile_client_fixed">A · AE fixo em 60 FPS</string>

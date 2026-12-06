@@ -1,6 +1,8 @@
 # Snapchat frontal com VDIS e cadência experimental
 
-Este build de PR instala o aplicativo **Snapchat Capture Experiment** (`com.igorcv88.snapchatcapture`). A configuração é própria e o provedor só aceita o UID e o pacote verificados do Snapchat ou o aplicativo que possui a preferência. A variante normal continua selecionável sem `-PSNAP_EXPERIMENT=true`. O APK experimental tem escopo LSPosed apenas em `com.snapchat.android`.
+A primeira etapa do PR instalava o aplicativo **Snapchat Capture Experiment** (`com.igorcv88.snapchatcapture`). A configuração é própria e o provedor só aceita o UID e o pacote verificados do Snapchat ou o aplicativo que possui a preferência. A variante normal continua selecionável sem `-PSNAP_EXPERIMENT=true`. O APK experimental tem escopo LSPosed apenas em `com.snapchat.android`.
+
+A versão unificada usa **Camera Enhancer** (`com.igorcv88.samsungcameraenhancer`). Abra **Apps → Snapchat** para escolher o perfil. Desative o módulo Snapchat Capture Experiment antigo no LSPosed antes de habilitar o Camera Enhancer para Snapchat. A escolha anterior do Snapchat pertencia ao pacote antigo e precisa ser refeita. As seções abaixo registram também a evolução dos builds anteriores.
 
 ## Decisões de implementação
 

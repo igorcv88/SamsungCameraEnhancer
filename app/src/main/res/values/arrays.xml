@@ -2,9 +2,5 @@
     <string-array name="xposed_scope">
         <item>com.sec.android.app.camera</item>
         <item>com.snapchat.android</item>
-        <item>com.whatsapp</item>
-    </string-array>
-    <string-array name="snap_xposed_scope">
-        <item>com.snapchat.android</item>
     </string-array>
 </resources>

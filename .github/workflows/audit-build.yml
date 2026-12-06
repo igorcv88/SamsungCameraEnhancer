@@ -11,11 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [samsung, snapchat]
-    name: Build (${{ matrix.variant }})
+    name: Build Camera Enhancer
     steps:
       - name: Checkout exact commit (SHA-1 or SHA-256)
         env:
@@ -65,31 +61,14 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || 1 }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 .github/scripts/version.py --preview --pr "$PR_NUMBER" --sha "$HEAD_SHA"
-      - name: Resolve APK variant
-        id: variant
-        env:
-          APK_VARIANT: ${{ matrix.variant }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$APK_VARIANT" == "snapchat" ]]; then
-            echo "snap_experiment=true" >> "$GITHUB_OUTPUT"
-            echo "package=com.igorcv88.snapchatcapture" >> "$GITHUB_OUTPUT"
-            echo "artifact=SnapchatCaptureExperiment" >> "$GITHUB_OUTPUT"
-          else
-            echo "snap_experiment=false" >> "$GITHUB_OUTPUT"
-            echo "package=com.igorcv88.samsungcameraenhancer" >> "$GITHUB_OUTPUT"
-            echo "artifact=SamsungCameraEnhancer" >> "$GITHUB_OUTPUT"
-          fi
       - name: Tests, lint and release compilation
         env:
-          SNAP_EXPERIMENT: ${{ steps.variant.outputs.snap_experiment }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
           python3 .github/scripts/test_version.py
           bash -n .github/scripts/sign-apk.sh
-          gradle --no-daemon --build-cache :app:testDebugUnitTest :app:lintDebug :app:assembleRelease -PSNAP_EXPERIMENT="$SNAP_EXPERIMENT" -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE" || {
+          gradle --no-daemon --build-cache :app:testDebugUnitTest :app:lintDebug :app:assembleRelease -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE" || {
             status=$?
             find app/build -type f -name 'lint-results*.txt' -print -exec cat {} \;
             exit "$status"
@@ -101,8 +80,8 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          EXPECTED_PACKAGE: ${{ steps.variant.outputs.package }}
-          ARTIFACT_NAME: ${{ steps.variant.outputs.artifact }}
+          EXPECTED_PACKAGE: com.igorcv88.samsungcameraenhancer
+          ARTIFACT_NAME: SamsungCameraEnhancer
           EXPECTED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
           EXPECTED_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -111,7 +90,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.variant.outputs.artifact }}-${{ steps.version.outputs.version_name }}
+          name: SamsungCameraEnhancer-${{ steps.version.outputs.version_name }}
           path: preview/
           if-no-files-found: error
           retention-days: 1
