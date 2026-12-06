@@ -25,13 +25,6 @@ public final class SnapCadencePolicyTest {
         assertFalse(SnapCadencePolicy.qhdInput(1440, 2560));
     }
 
-    @Test public void onlyTheKnownEncoderReceivesTheFpsTreatment() {
-        assertTrue(SnapCadencePolicy.primaryEncoder("video/hevc", 1920, 1080, 30, 8_000_000, 0x7f000789));
-        assertFalse(SnapCadencePolicy.primaryEncoder("video/hevc", 1440, 2560, 30, 8_000_000, 0x7f000789));
-        assertFalse(SnapCadencePolicy.primaryEncoder("video/hevc", 1920, 1080, 30, 8_000_000, 21));
-        assertFalse(SnapCadencePolicy.primaryEncoder("video/hevc", 544, 960, 29, 8_000_000, 0x7f000789));
-    }
-
     @Test public void duplicateOrThirtyFpsSensorTimestampsDoNotCount() {
         assertEquals(3, SnapCadencePolicy.consecutiveFastFrames(2, 100_000_000, 116_666_667));
         assertEquals(0, SnapCadencePolicy.consecutiveFastFrames(8, 100_000_000, 133_333_333));

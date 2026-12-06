@@ -99,6 +99,7 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
     private Method setMetadata;
     private Method requestTargets;
     private Field sessionColor;
+    private Method physicalOutputId;
 
     private record ReaderOutput(int format, Size size) {
         @Override public String toString() { return format + "/" + size; }
@@ -315,6 +316,7 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         setMetadata.setAccessible(true);
         sessionColor = SessionConfiguration.class.getDeclaredField("mColorSpace");
         sessionColor.setAccessible(true);
+        physicalOutputId = accessibleMethod(OutputConfiguration.class, "getPhysicalCameraId");
     }
 
     private void installFrameRate(Class<?> deviceClass) throws Exception {
@@ -361,13 +363,18 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
             log("fps_session_skipped reason=unrecognized_topology");
             return;
         }
+        Map<Integer, OutputConfiguration> topology = cadenceTopology(config, candidate);
+        if (topology == null) {
+            log("fps_session_skipped reason=unrecognized_auxiliary_outputs");
+            return;
+        }
         CaptureRequest changed = requestAt60(stock);
         if (changed == null) return;
         SessionConfiguration proposedConfig = copySession(config, config.getOutputConfigurations(), changed);
         try {
             if (!device.isSessionConfigurationSupported(proposedConfig)) {
                 log("fps_session_initial_rejected fallback=stock");
-                probeReducedTopology(device, config, candidate, changed);
+                probeReducedTopology(device, config, topology, changed);
                 return;
             }
         } catch (UnsupportedOperationException unavailable) {
@@ -389,22 +396,28 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
     }
 
     @TargetApi(33)
-    private void probeReducedTopology(CameraDevice device, SessionConfiguration stock, Surface source,
-                                      CaptureRequest fixed) throws Exception {
-        List<OutputConfiguration> original = stock.getOutputConfigurations();
-        if (original.size() != 4 || !topologyProbe.take(SystemClock.elapsedRealtime())) return;
+    private Map<Integer, OutputConfiguration> cadenceTopology(SessionConfiguration config, Surface source)
+            throws ReflectiveOperationException {
+        if (config.getOutputConfigurations().size() != 4) return null;
         Map<Integer, OutputConfiguration> byFormat = new HashMap<>();
-        for (OutputConfiguration output : original) {
+        for (OutputConfiguration output : config.getOutputConfigurations()) {
             ReaderOutput reader = readerOutputs.get(output.getSurface());
-            if (output.getSurfaces().size() != 1 || reader == null
-                    || byFormat.put(reader.format, output) != null) return;
-            if (output.getSurface() != source && !knownRouteOutput(reader, output.getStreamUseCase())) return;
+            if (output.getSurfaces().size() != 1 || physicalOutputId.invoke(output) != null
+                    || reader == null || byFormat.put(reader.format, output) != null) return null;
+            if (output.getSurface() != source && !knownRouteOutput(reader, output.getStreamUseCase())) return null;
         }
         OutputConfiguration privateOutput = byFormat.get(ImageFormat.PRIVATE);
-        if (privateOutput == null || privateOutput.getSurface() != source
-                || !byFormat.containsKey(ImageFormat.YUV_420_888)
-                || !byFormat.containsKey(ImageFormat.JPEG) || !byFormat.containsKey(ImageFormat.RAW10)) return;
+        return privateOutput != null && privateOutput.getSurface() == source
+                && byFormat.containsKey(ImageFormat.YUV_420_888)
+                && byFormat.containsKey(ImageFormat.JPEG) && byFormat.containsKey(ImageFormat.RAW10)
+                ? byFormat : null;
+    }
 
+    private void probeReducedTopology(CameraDevice device, SessionConfiguration stock,
+                                      Map<Integer, OutputConfiguration> byFormat, CaptureRequest fixed) throws Exception {
+        if (!topologyProbe.take(SystemClock.elapsedRealtime())) return;
+        List<OutputConfiguration> original = stock.getOutputConfigurations();
+        OutputConfiguration privateOutput = byFormat.get(ImageFormat.PRIVATE);
         // Camera2 support queries use the real app surfaces and are isolated
         // from the original SessionConfiguration and session parameters.
         queryTopology(device, stock, "all_stock", original, stock.getSessionParameters());
@@ -708,7 +721,7 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
             if (profile != SnapProfile.Mode.FPS_60) return;
             synchronized (sensorLock) {
                 SessionArm current = active;
-                if (current == null || !requestSurfaces.contains(current.source)
+                if (current == null || requestSurfaces.size() != 1 || !requestSurfaces.contains(current.source)
                         || !RANGE_60.equals(request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE))
                         || timestamp <= previousSensorTs) return;
                 fastFrames = SnapCadencePolicy.consecutiveFastFrames(fastFrames, previousSensorTs, timestamp);
@@ -754,7 +767,7 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         hook(MediaCodec.class, "setCallback", after("codec_callback", p -> {
             if (p.args[0] instanceof MediaCodec.Callback callback) registerCodecCallback(callback);
         }));
-        hook(MediaCodec.class, "configure", around("encoder_config", p -> {
+        hook(MediaCodec.class, "configure", before("encoder_config", p -> {
             if (!(p.args[0] instanceof MediaFormat format) || p.args.length < 4
                     || !(p.args[p.args.length - 1] instanceof Integer flags)
                     || (flags & MediaCodec.CONFIGURE_FLAG_ENCODE) == 0) return;
@@ -764,30 +777,14 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
             int height = format.getInteger(MediaFormat.KEY_HEIGHT, -1);
             int fps = format.getInteger(MediaFormat.KEY_FRAME_RATE, -1);
             int bitrate = format.getInteger(MediaFormat.KEY_BIT_RATE, -1);
-            int pixelFormat = format.getInteger(MediaFormat.KEY_COLOR_FORMAT, -1);
-            if (mutationsReady && profile == SnapProfile.Mode.FPS_60 && FRONT.equals(selectedCamera)
-                    && SnapCadencePolicy.primaryEncoder(mime, width, height, fps, bitrate, pixelFormat)) {
-                if (freshSensor60()) {
-                    MediaFormat changed = new MediaFormat(format);
-                    changed.setInteger(MediaFormat.KEY_FRAME_RATE, 60);
-                    p.args[0] = changed;
-                    p.setObjectExtra("rate_changed", true);
-                    fps = 60;
-                } else if (sdkLog.take(SystemClock.elapsedRealtime())) {
-                    log("encoder_60_skipped reason=sensor_not_confirmed");
-                }
-            }
+            long sensorAt = validSensorAtMs;
             if (surfaceLog.take(SystemClock.elapsedRealtime()))
                 log("encoder_request codec=" + id(p.thisObject) + " mime=" + mime + " width=" + width
                         + " height=" + height + " fps=" + fps + " bitrate=" + bitrate
-                        + " sensor60_age_ms=" + (validSensorAtMs == 0 ? -1
-                                : SystemClock.elapsedRealtime() - validSensorAtMs)
+                        + " sensor60_age_ms=" + (sensorAt == 0 ? -1 : SystemClock.elapsedRealtime() - sensorAt)
                         + " color_standard=" + format.getInteger(MediaFormat.KEY_COLOR_STANDARD, -1)
                         + " color_range=" + format.getInteger(MediaFormat.KEY_COLOR_RANGE, -1)
                         + " color_transfer=" + format.getInteger(MediaFormat.KEY_COLOR_TRANSFER, -1));
-        }, p -> {
-            if (p.hasThrowable() && Boolean.TRUE.equals(p.getObjectExtra("rate_changed")))
-                log("encoder_60_config_failed");
         }));
     }
 
@@ -811,11 +808,6 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
 
     private <K> void cadence(Map<K, TimestampSeries> counters, K key, long timestamp, String stage) {
         if (key != null) counters.computeIfAbsent(key, ignored -> new TimestampSeries()).sample(timestamp, stage, key);
-    }
-
-    private boolean freshSensor60() {
-        long validAt = validSensorAtMs;
-        return validAt > 0 && SystemClock.elapsedRealtime() - validAt < 1200;
     }
 
     private void resetSensor(SessionArm session) {

@@ -1,5 +1,7 @@
 package com.igorcv88.samsungcameraenhancer;
 
+import android.media.MediaFormat;
+import android.os.Handler;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -25,6 +27,7 @@ final class SnapQualityTrace {
             SnapQualityTrace trace = new SnapQualityTrace(loader, frontSelected);
             trace.installRecorder();
             trace.installConfig();
+            trace.installRecorderFormat();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             log("quality_observer_unavailable error=" + unavailable.getClass().getSimpleName());
         }
@@ -71,6 +74,37 @@ final class SnapQualityTrace {
         Method bitrate = selector.getDeclaredMethod("a", int.class);
         if (bitrate.getReturnType() != int.class) throw new NoSuchMethodException("recorder bitrate");
         observe(bitrate, 32, p -> "quality_bitrate short_side=" + p.args[0] + " bitrate=" + p.getResult());
+    }
+
+    private void installRecorderFormat() throws ReflectiveOperationException {
+        Class<?> renderer = Class.forName("ed90", false, loader);
+        Class<?> params = Class.forName("a4m0", false, loader);
+        Class<?> track = Class.forName("bqr", false, loader);
+        Class<?> callbacks = Class.forName("wc90", false, loader);
+        Class<?> output = Class.forName("h951", false, loader);
+        Method configure = renderer.getDeclaredMethod("l", params, callbacks, Handler.class, output);
+        Field video = params.getField("a");
+        Field formatField = track.getField("b");
+        if (configure.getReturnType() != void.class || video.getType() != track
+                || formatField.getType() != MediaFormat.class) throw new NoSuchFieldException("recorder setup");
+        AuditPolicy.Sampler samples = new AuditPolicy.Sampler(0, 40);
+        XposedBridge.hookMethod(configure, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (!frontSelected.getAsBoolean() || !params.isInstance(p.args[0])
+                        || !samples.take(SystemClock.elapsedRealtime())) return;
+                try {
+                    Object videoTrack = video.get(p.args[0]);
+                    if (videoTrack == null || !(formatField.get(videoTrack) instanceof MediaFormat format)) return;
+                    log("quality_recorder_format mime=" + format.getString(MediaFormat.KEY_MIME)
+                            + " width=" + format.getInteger(MediaFormat.KEY_WIDTH, -1)
+                            + " height=" + format.getInteger(MediaFormat.KEY_HEIGHT, -1)
+                            + " fps=" + format.getInteger(MediaFormat.KEY_FRAME_RATE, -1)
+                            + " bitrate=" + format.getInteger(MediaFormat.KEY_BIT_RATE, -1));
+                } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                    log("quality_sample_unavailable error=" + unavailable.getClass().getSimpleName());
+                }
+            }
+        });
     }
 
     private String dimensions(Object value) throws ReflectiveOperationException {

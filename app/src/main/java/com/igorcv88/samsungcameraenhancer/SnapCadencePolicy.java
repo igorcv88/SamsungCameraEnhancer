@@ -33,11 +33,6 @@ final class SnapCadencePolicy {
         return width == 2560 && height == 1440;
     }
 
-    static boolean primaryEncoder(String mime, int width, int height, int fps, int bitrate, int colorFormat) {
-        return "video/hevc".equals(mime) && sourceSize(width, height) && fps == 30
-                && bitrate == 8_000_000 && colorFormat == 0x7f000789;
-    }
-
     static int consecutiveFastFrames(int count, long previous, long now) {
         long delta = now - previous;
         return previous > 0 && delta >= 16_200_000L && delta <= 17_100_000L ? Math.min(12, count + 1) : 0;
