@@ -24,7 +24,8 @@ public final class SnapProfile {
     private static final String PROFILE = "profile";
 
     enum Mode {
-        STOCK("Snapchat original"), VDIS_30("30 FPS + VDIS Samsung"), FPS_60("60 FPS + VDIS desligado");
+        STOCK("Snapchat original"), VDIS_30("30 FPS + VDIS Samsung"), FPS_60("60 FPS + VDIS desligado"),
+        VIDEO_RECORD("Roteamento VIDEO_RECORD");
 
         final String label;
         Mode(String label) { this.label = label; }

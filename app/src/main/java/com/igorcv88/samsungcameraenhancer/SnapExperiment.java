@@ -1,6 +1,7 @@
 package com.igorcv88.samsungcameraenhancer;
 
 import android.annotation.SuppressLint;
+import android.annotation.TargetApi;
 import android.app.Application;
 import android.content.Context;
 import android.graphics.ImageFormat;
@@ -8,6 +9,7 @@ import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
@@ -54,6 +56,7 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
     private static final String TAG = "SCESnap";
     private static final String FRONT = "1";
     private static final Range<Integer> RANGE_60 = new Range<>(60, 60);
+    private static final long SAMSUNG_AUX_USE_CASE = 131072;
     private static final String SDK = "com.samsung.android.v4.sdk.camera.";
     private static final AuditPolicy.Sampler FAILURE_LIMIT = new AuditPolicy.Sampler(2000, 24);
 
@@ -64,7 +67,11 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
     private final Map<Surface, ReaderOutput> readerOutputs = weakMap();
     private final Map<MediaMuxer, Map<Integer, TimestampSeries>> muxerTracks = weakMap();
     private final Map<CameraDevice, Map<Surface, Boolean>> observedOutputs = weakMap();
-    private final AuditPolicy.Sampler captureLog = new AuditPolicy.Sampler(2000, 120);
+    private final AuditPolicy.Sampler captureLog = new AuditPolicy.Sampler(0, 120);
+    private final AuditPolicy.Sampler repeatLog = new AuditPolicy.Sampler(150, 120);
+    private final AuditPolicy.Sampler sensorLog = new AuditPolicy.Sampler(500, 100);
+    private final Map<Surface, TimestampSeries> sensorTimestamps = weakMap();
+    private final Map<Surface, Boolean> frontPrivateOutputs = weakMap();
     private final Map<CameraCaptureSession.StateCallback, SessionArm> pending = weakMap();
     private final Map<CameraCaptureSession, SessionArm> armed = weakMap();
     private final Map<Object, TimestampSeries> readerTimestamps = weakMap();
@@ -140,6 +147,8 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         requestTargets = accessibleMethod(CaptureRequest.class, "getTargets");
         installSessionObservers();
         installMuxerObserver();
+        installVdisObserver();
+        if (profile == SnapProfile.Mode.VIDEO_RECORD && Build.VERSION.SDK_INT >= 35) installVideoRecordRoute();
         hook(CameraManager.class, "openCamera", before("camera_open", p -> {
             if (p.args[0] instanceof String id) {
                 selectedCamera = id;
@@ -164,6 +173,81 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
             mutationsReady = true;
         }
         log("armed profile=" + profile + " version=" + BuildConfig.VERSION_NAME);
+    }
+
+    @TargetApi(35)
+    @SuppressLint("SoonBlockedPrivateApi")
+    private void installVideoRecordRoute() throws ReflectiveOperationException {
+        Constructor<OutputConfiguration> copy = OutputConfiguration.class
+                .getDeclaredConstructor(OutputConfiguration.class);
+        copy.setAccessible(true);
+        // Copy the session color independently of its outputs. The public setter
+        // would overwrite the individually configured color of every output.
+        Field color = SessionConfiguration.class.getDeclaredField("mColorSpace");
+        color.setAccessible(true);
+        Method physicalCamera = accessibleMethod(OutputConfiguration.class, "getPhysicalCameraId");
+        Class<?> deviceClass = Class.forName("android.hardware.camera2.impl.CameraDeviceImpl");
+        Method create = deviceClass.getDeclaredMethod("createCaptureSession", SessionConfiguration.class);
+        XposedBridge.hookMethod(create, around(XC_MethodHook.PRIORITY_HIGHEST, "video_record_route", p -> {
+            if (!(p.thisObject instanceof CameraDevice device) || !FRONT.equals(device.getId())
+                    || !FRONT.equals(selectedCamera) || !(p.args[0] instanceof SessionConfiguration stock)
+                    || stock.getSessionType() != SessionConfiguration.SESSION_REGULAR
+                    || stock.getInputConfiguration() != null || stock.getOutputConfigurations().size() != 4) return;
+            long[] cases = cameras.getCameraCharacteristics(device.getId())
+                    .get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES);
+            long video = CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD;
+            if (cases == null || Arrays.stream(cases).noneMatch(value -> value == video)) return;
+            ArrayList<OutputConfiguration> outputs = new ArrayList<>();
+            Set<Integer> formats = new HashSet<>();
+            OutputConfiguration privateOutput = null;
+            for (OutputConfiguration output : stock.getOutputConfigurations()) {
+                if (output.getSurfaces().size() != 1 || physicalCamera.invoke(output) != null
+                        || output.getDynamicRangeProfile() != DynamicRangeProfiles.STANDARD) return;
+                ReaderOutput reader = readerOutputs.get(output.getSurface());
+                if (reader == null || !formats.add(reader.format) || !knownRouteOutput(reader, output.getStreamUseCase())) {
+                    log("video_record_route_skipped reason=unexpected_output reader=" + reader
+                            + " use_case=" + output.getStreamUseCase());
+                    return;
+                }
+                OutputConfiguration replacement = copy.newInstance(output);
+                if (!replacement.equals(output) || replacement.getSurface() != output.getSurface()) return;
+                outputs.add(replacement);
+                if (reader.format == ImageFormat.PRIVATE) privateOutput = replacement;
+            }
+            if (privateOutput == null) return;
+            SessionConfiguration candidate = new SessionConfiguration(stock.getSessionType(), outputs,
+                    stock.getExecutor(), stock.getStateCallback());
+            candidate.setSessionParameters(stock.getSessionParameters());
+            color.setInt(candidate, color.getInt(stock));
+            privateOutput.setStreamUseCase(video);
+            try {
+                if (!device.isSessionConfigurationSupported(candidate)) {
+                    log("video_record_route_skipped reason=query_rejected");
+                    return;
+                }
+            } catch (UnsupportedOperationException unavailable) {
+                log("video_record_route_skipped reason=query_unavailable");
+                return;
+            }
+            p.args[0] = candidate;
+            p.setObjectExtra("r3_video_record_candidate", true);
+            log("video_record_route_requested surface=" + id(privateOutput.getSurface()) + " use_case=" + video);
+        }, p -> {
+            if (Boolean.TRUE.equals(p.getObjectExtra("r3_video_record_candidate")) && p.hasThrowable())
+                log("video_record_route_dispatch_failed error=" + p.getThrowable().getClass().getSimpleName());
+        }));
+    }
+
+    private static boolean knownRouteOutput(ReaderOutput reader, long useCase) {
+        return switch (reader.format) {
+            case ImageFormat.PRIVATE -> useCase == 0 && SnapCadencePolicy.qhdInput(
+                    reader.size.getWidth(), reader.size.getHeight());
+            case ImageFormat.YUV_420_888, ImageFormat.JPEG -> useCase == SAMSUNG_AUX_USE_CASE
+                    && SnapCadencePolicy.qhdInput(reader.size.getWidth(), reader.size.getHeight());
+            case ImageFormat.RAW10 -> useCase == SAMSUNG_AUX_USE_CASE
+                    && reader.size.getWidth() == 4000 && reader.size.getHeight() == 3000;
+            default -> false;
+        };
     }
 
     private void installVendorSdk() throws Exception {
@@ -438,9 +522,11 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
             for (OutputConfiguration output : config.getOutputConfigurations()) {
                 for (Surface surface : output.getSurfaces()) {
                     surfaces.put(surface, true);
+                    ReaderOutput reader = readerOutputs.get(surface);
+                    if (reader != null && reader.format == ImageFormat.PRIVATE) frontPrivateOutputs.put(surface, true);
                     if (Build.VERSION.SDK_INT >= 33)
                         log("session_output device=" + id(device) + " surface=" + id(surface)
-                                + " reader=" + readerOutputs.get(surface) + " use_case=" + output.getStreamUseCase());
+                                + " reader=" + reader + " use_case=" + output.getStreamUseCase());
                 }
             }
         }));
@@ -448,16 +534,20 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         for (String method : new String[]{"capture", "captureSingleRequest", "captureBurst",
                 "captureBurstRequests", "setRepeatingRequest", "setSingleRepeatingRequest",
                 "setRepeatingBurst", "setRepeatingBurstRequests"}) {
+            AuditPolicy.Sampler sampler = method.startsWith("set") ? repeatLog : captureLog;
             hook(sessionClass, method, before("observe_targets", p -> {
                 if (!(p.thisObject instanceof CameraCaptureSession session)
                         || !FRONT.equals(session.getDevice().getId())) return;
                 Map<Surface, Boolean> surfaces = observedOutputs.get(session.getDevice());
-                if (surfaces == null || !captureLog.take(SystemClock.elapsedRealtime())) return;
+                if (surfaces == null || !sampler.take(SystemClock.elapsedRealtime())) return;
                 if (p.args[0] instanceof CaptureRequest request) logTargets(session, surfaces, method, request);
-                if (p.args[0] instanceof Collection<?> requests)
-                    for (Object item : requests)
-                        if (item instanceof CaptureRequest request && captureLog.take(SystemClock.elapsedRealtime()))
-                            logTargets(session, surfaces, method, request);
+                if (p.args[0] instanceof Collection<?> requests) {
+                    int sampled = 0;
+                    for (Object item : requests) {
+                        if (sampled++ == 4) break;
+                        if (item instanceof CaptureRequest request) logTargets(session, surfaces, method, request);
+                    }
+                }
             }));
         }
     }
@@ -501,15 +591,38 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
         }));
     }
 
+    private void installVdisObserver() {
+        try {
+            Class<?> processor = Class.forName(SDK + "processors.video.SCameraVideoVDISProcessor", false, loader);
+            hook(processor, "initialize", after("sdk_video_vdis", p -> {
+                if (!p.hasThrowable() && FRONT.equals(selectedCamera) && p.args.length == 1 && p.args[0] != null)
+                    log("sdk_video_vdis_initialize processor=" + id(p.thisObject)
+                            + " config=" + p.args[0].getClass().getSimpleName());
+            }));
+        } catch (ClassNotFoundException unavailable) {
+            log("sdk_video_vdis_observer_unavailable");
+        }
+    }
+
     private void installCadenceObservers() {
-        if (profile == SnapProfile.Mode.FPS_60) XposedBridge.hookAllConstructors(TotalCaptureResult.class, after("sensor", p -> {
+        XposedBridge.hookAllConstructors(TotalCaptureResult.class, after("sensor", p -> {
             if (!(p.thisObject instanceof TotalCaptureResult result)) return;
             CaptureRequest request = result.getRequest();
             Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
-            if (request == null || timestamp == null) return;
+            if (request == null || timestamp == null || !FRONT.equals(selectedCamera)) return;
+            Collection<?> requestSurfaces = targets(request);
+            for (Object target : requestSurfaces) {
+                if (!(target instanceof Surface surface) || !frontPrivateOutputs.containsKey(surface)) continue;
+                cadence(sensorTimestamps, surface, timestamp, "sensor");
+                if (sensorLog.take(SystemClock.elapsedRealtime()))
+                    log("sensor_sample surface=" + id(surface) + " timestamp_ns=" + timestamp
+                            + " frame_duration_ns=" + result.get(CaptureResult.SENSOR_FRAME_DURATION)
+                            + " crop=" + result.get(CaptureResult.SCALER_CROP_REGION));
+            }
+            if (profile != SnapProfile.Mode.FPS_60) return;
             synchronized (sensorLock) {
                 SessionArm current = active;
-                if (current == null || !targets(request).contains(current.source)
+                if (current == null || !requestSurfaces.contains(current.source)
                         || !RANGE_60.equals(request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE))
                         || timestamp <= previousSensorTs) return;
                 fastFrames = SnapCadencePolicy.consecutiveFastFrames(fastFrames, previousSensorTs, timestamp);
@@ -685,7 +798,11 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
     private static XC_MethodHook after(String name, Action action) { return around(name, null, action); }
 
     private static XC_MethodHook around(String name, Action before, Action after) {
-        return new XC_MethodHook() {
+        return around(XC_MethodHook.PRIORITY_DEFAULT, name, before, after);
+    }
+
+    private static XC_MethodHook around(int priority, String name, Action before, Action after) {
+        return new XC_MethodHook(priority) {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
                 try { if (before != null) before.run(p); }
                 catch (Throwable t) { failure(name, t); }
