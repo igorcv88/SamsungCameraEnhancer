@@ -16,7 +16,9 @@ final class SnapProfile {
         NATIVE_QHD("Preservar QHD nativo", "Mantém QHD quando a frontal entrega QHD e o Snapchat solicita essa resolução."),
         VDIS_30("Sonda VDIS Samsung", "Solicita o flag Samsung no EffectProcessor. A estabilização ainda precisa ser demonstrada."),
         FPS_60("Sonda de cadência a 60 FPS", "Testa a negociação frontal em FHD. O R3 anterior mediu 30 quadros por segundo."),
-        VIDEO_RECORD("Roteamento VIDEO_RECORD", "Testa a rota Samsung na saída PRIVATE original, com qualidade e VDIS escolhidos pelo Snapchat.");
+        VIDEO_RECORD("Roteamento VIDEO_RECORD", "Testa a rota Samsung na saída PRIVATE original, com qualidade e VDIS escolhidos pelo Snapchat."),
+        VIDEO_RECORD_VDIS("VIDEO_RECORD + VDIS", "Solicita VDIS Samsung para a sessão frontal QHD que usa o stream RECORD."),
+        VIDEO_RECORD_60("VIDEO_RECORD + cadência FHD", "Testa o stream RECORD no reader de vídeo FHD junto com AE60 e as saídas fotográficas originais.");
 
         final String label;
         final String description;

@@ -192,3 +192,34 @@ A leitura das 32.347 linhas de `SCE_Camera_Enhancer.log` separou Original, QHD n
 - **VDIS:** a consulta SDK lança `IllegalArgumentException` em `yma.i` (13466). No braço VDIS, o UniHAL manteve o veto de 2 para 0 (16316). No braço VIDEO_RECORD, o UniHAL registrou que o HAL suporta VDIS para aquela configuração e ainda recebeu `unihalVideoMode=0`. Isso justifica investigar a rota RECORD, sem estabelecer que o modo SDK será admitido nela. Para decompilar a decisão nativa são necessários `/vendor/lib64/unihal_scenario.so`, os ELFs de UniHAL e do HAL de câmera identificados nas linhas de caminho de `/proc/<PID-do-provider>/maps`, os arquivos de configuração de câmera correspondentes em `/vendor/etc/camera` ou `/odm/etc/camera` e o JAR de framework que define `com.samsung.android.sep.camera.video.SemVDISProcessor`. Preserve o firmware exato e compartilhe esses artefatos fora do Git.
 
 Nesta revisão, valide apenas **Original** e **Preservar QHD nativo** com HD ligado, usando o comando de **Avançado** acima. Force a parada do Snapchat ao mudar de perfil. Salve pela mesma ação da Galeria e compare a sequência `quality_qhd_candidate` → `quality_qhd_selected` → `quality_recorder_format` com a dimensão medida no MP4.
+
+## Validação de 79698885 e nova rodada
+
+Nas 23.117 linhas, as medianas do sensor ficaram entre 29,978 e 30,002 FPS. O braço QHD abriu a sessão PRIVATE QHD (20213) e entregou um HardwareBuffer QHD ao OES (21401). O primeiro encoder recebeu FHD30 a 8 Mbps (21404). Entre a amostra de sensor QHD (21400) e a seleção passaram 247 ms. O log prova que o hook de `ew0.e` foi instalado (18146), mas a falta de evento de entrada ou candidato impede distinguir inlining, escopo, argumentos ou um retorno fora da lista de providers. A consulta `jlf.b` foi observada na própria tomada (21402).
+
+- **Preservar QHD nativo:** o perfil passa a preencher o override vazio de `jlf.b` com o próprio objeto QHD pedido por `lvo0.z`, uma vez dentro da recomputação daquele pedido. `zg51.b` consome o override antes de chamar o provider. Exige QHD real na fonte frontal SDR, pedido QHD e codec de hardware compatível. Configuração explícita tem precedência. Cruze `quality_qhd_scope`, `quality_qhd_override`, `quality_recording` e `quality_recorder_format`. O bitrate, o renderizador e a exportação continuam a cargo do aplicativo.
+- **VIDEO_RECORD + VDIS:** combina o roteamento QHD com a solicitação Samsung na chamada original `y5k0.A`. A superfície PRIVATE QHD já existia antes da solicitação anterior (15084–15103). O perfil exige alocação QHD recente ou o dispositivo associado à sessão RECORD. A mensagem genérica de suporte VDIS aparece também antes do veto 2 → 0 em PREVIEW (15159–15178). Compare `sdk_vdis`, `stream_use_case(3)`, `MakeSessionParameters` e `sdk_vdis_result` para medir modo efetivo, margem, crop e processamento.
+- **VIDEO_RECORD + cadência FHD:** o novo braço combina use case 3 e AE60 na sessão FHD do reader de gravação, identificada pela transição `ed8.run`. A prévia mantém o comportamento da sonda AE60 original. O braço solicita min/max proprietários de 60 somente se ambos forem anunciados como chaves de sessão e aparecerem na cópia de request. Conserva as saídas fotográficas. Uma sessão PRIVATE isolada ainda depende de comprovar como o SDK suspende e restaura as auxiliares. A taxa do encoder continua original.
+
+Use a coleta de **Avançado**. Force a parada do Snapchat entre perfis. No QHD, grave com HD ligado e compare `quality_qhd_override applied=true`, `quality_recording selected=2560x1440`, o formato de encoder e a dimensão no MP4 da Galeria. Nos perfis combinados, confira o use case 3 no HAL, compare movimento pareado no VDIS e meça duração e timestamps de sensor no braço FHD. Faça uma foto depois de gravar em cada perfil combinado.
+
+### Artefatos de firmware para UniHAL
+
+Com a frontal aberta no Snapchat, execute no Termux. O comando coleta os ELFs selecionados dos processos do provider, o cenário UniHAL, JARs e configurações de câmera em um arquivo local.
+
+```sh
+su -c '
+work=$(mktemp -d /data/local/tmp/sce-firmware.XXXXXX) || exit 1
+{
+  [ ! -f /vendor/lib64/unihal_scenario.so ] || printf "%s\n" /vendor/lib64/unihal_scenario.so
+  for pid in $(ps -A -o PID,NAME | awk "/camera[.]provider|camera-provider/ {print \$1}"); do
+    awk "\$NF ~ /^\\/(vendor|odm)\\// && \$NF ~ /(unihal|camera|camx|vdis|chi[^/]*[.]so)/ {print \$NF}" /proc/"$pid"/maps
+  done
+  find /vendor/etc/camera /odm/etc/camera -type f 2>/dev/null
+  find /system/framework /system_ext/framework /vendor/framework -maxdepth 2 -type f -iname "*cam*.jar" 2>/dev/null
+} | sed "s|^/||" | sort -u > "$work/files"
+getprop ro.build.fingerprint > "$work/fingerprint"
+printf "%s\n" "${work#/}/fingerprint" >> "$work/files"
+tar -czf /sdcard/Download/SCE_UniHAL_firmware.tar.gz -C / -T "$work/files"
+'
+```
