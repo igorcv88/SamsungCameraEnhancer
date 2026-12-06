@@ -17,4 +17,16 @@ public final class ProfileBridgePolicyTest {
         assertFalse(ProfileBridgePolicy.allowed(2000, own, camera, FrontVideoPolicy.PACKAGE));
         assertFalse(ProfileBridgePolicy.allowed(camera, own, -1, FrontVideoPolicy.PACKAGE));
     }
+    @Test public void oneProviderKeepsEachTargetProfilePrivate() {
+        int own = 10538, camera = 10133, snapchat = 10459;
+        String module = FrontVideoPolicy.MODULE;
+        assertTrue(ProfileBridgePolicy.allowed(snapchat, own, snapchat, SnapProfile.PACKAGE,
+                module, SnapProfile.PACKAGE));
+        assertFalse(ProfileBridgePolicy.allowed(camera, own, snapchat, FrontVideoPolicy.PACKAGE,
+                module, SnapProfile.PACKAGE));
+        assertFalse(ProfileBridgePolicy.allowed(snapchat, own, camera, SnapProfile.PACKAGE,
+                module, FrontVideoPolicy.PACKAGE));
+        assertFalse(ProfileBridgePolicy.allowed(snapchat, own, snapchat, FrontVideoPolicy.PACKAGE,
+                module, SnapProfile.PACKAGE));
+    }
 }

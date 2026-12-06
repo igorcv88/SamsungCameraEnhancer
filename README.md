@@ -19,7 +19,7 @@
   <strong>Native front-camera processing for more natural photos and UHD60 video in Samsung Camera.</strong>
 </p>
 
-SamsungCameraEnhancer is an independent LSPosed module created to improve the appearance of the Samsung Galaxy S25 Ultra's front camera while preserving the native camera application, its capture workflow and high-quality video. It began with a comparison between Samsung Camera and Snapchat, whose front-camera color rendering was preferred by the developer.
+Camera Enhancer is the Android control center for the independent SamsungCameraEnhancer LSPosed module. It provides per-app front-camera profiles for Samsung Camera and Snapchat on the audited Galaxy S25 Ultra build. It began with a comparison between Samsung Camera and Snapchat, whose front-camera color rendering was preferred by the developer.
 
 Instead of applying a filter to the finished image, the module changes selected camera-session and request parameters to use existing Samsung/Qualcomm processing paths. **Mode 2** is the default. The rear camera and nonmatching modes retain their original behavior.
 
@@ -34,7 +34,7 @@ Instead of applying a filter to the finished image, the module changes selected 
 | Ordinary front UHD60 SDR video | Mode 2 uses standard VIDEO_RECORD for the verified UHD recorder output, late ISP client 4 and fixed AE range [60,60]. UHD HEVC 59–60 FPS was observed in physical testing; native stabilization and bitrate configuration are preserved by design. |
 | Comparison profiles | Original Samsung, Tardio 1 and earlier experimental ISP profiles remain selectable for controlled comparison. |
 | Rear photo/video and Pro modes | Unchanged by the default profile. |
-| Diagnostics | Sampled Camera2 and Core2 requests/results, stream configuration, recorder/codec and selected SDK/pipeline events. WhatsApp and Snapchat support in the main module is observational only. |
+| Diagnostics | Sampled Camera2 and Core2 requests/results, stream configuration, recorder/codec and selected SDK/pipeline events. Snapchat has its own experimental front-camera profiles. WhatsApp remains outside the managed app catalog. |
 
 The default video profile is restricted to ordinary front UHD60 SDR. Other resolutions, HDR, Pro modes and arbitrary third-party cameras have not been validated for this treatment. Earlier experimental profiles may reduce cadence or stabilization. Adaptive shadow recovery and a universal per-app processing engine are future research, not current functionality.
 
@@ -48,8 +48,8 @@ The default video profile is restricted to ordinary front UHD60 SDR. Other resol
 ## Installation and use
 
 1. Download the signed SamsungCameraEnhancer APK from [GitHub Releases](https://github.com/igorcv88/SamsungCameraEnhancer/releases), or a current signed [PR artifact](https://github.com/igorcv88/SamsungCameraEnhancer/actions/workflows/audit-build.yml) for testing.
-2. Install the APK, enable the module in LSPosed and select **Samsung Camera** (`com.sec.android.app.camera`) as its scope.
-3. Open SamsungCameraEnhancer and verify **Modo 2 · Foto e vídeo frontal (padrão)** is selected. The first R16-or-later upgrade migrates the previous selection once; subsequent choices are retained.
+2. Install the APK, enable the module in LSPosed and select **Samsung Camera** (`com.sec.android.app.camera`), **Snapchat** (`com.snapchat.android`) or both as its scope.
+3. Open **Camera Enhancer → Apps → Câmera Samsung** and verify **Modo 2 · Foto e vídeo frontal (padrão)** is selected. The first R16-or-later upgrade migrates the previous selection once; subsequent choices are retained.
 4. Close Camera, force-stop it once, then reopen. Use normal front Photo or UHD60 SDR Video. No additional filters or manual exposure adjustments are required.
 5. To compare, select **Original Samsung** or **A tardio · AE fixo em 60 FPS**, force-stop Camera once and reopen.
 
@@ -66,15 +66,13 @@ The module uses the verified Samsung Core2 and Android Camera2 session/request b
 
 See [front-video investigation](docs/front-video-experiment.md), [R12–R16 implementation and physical results](docs/front-video-r12.md), and [pipeline investigations](docs/front-video-r10.md).
 
-## Separate Snapchat experiment
+## Snapchat in Camera Enhancer
 
-<img src=".github/assets/snapchat-capture-experiment-icon.svg" alt="Snapchat Capture Experiment icon" width="64" align="left" />
+Open **Camera Enhancer → Apps → Snapchat** to select the original pipeline or one of the independent cadence, VDIS and VIDEO_RECORD probes. **Compat.** shows installed target versions and links to Android app settings. **Avançado** copies the Termux logging command. Verify scope in LSPosed and read back the actual application of settings in the log.
 
-The optional **Snapchat Capture Experiment** is a separate APK/package (`com.igorcv88.snapchatcapture`), with its own profile picker and LSPosed scope limited to Snapchat. It is a research build, not a feature of the normal SamsungCameraEnhancer APK.
+The APK retains the SamsungCameraEnhancer package and its Samsung preference. Disable the old **Snapchat Capture Experiment** module in LSPosed before enabling the unified module for Snapchat. The independent app used a different preferences sandbox, so select your Snapchat profile again in Camera Enhancer. The new Snapchat profile starts at Original.
 
-It offers Original, a 30 FPS Samsung VDIS request, and a 60 FPS experiment with VDIS off. The original SDK/reader/encoder path is observed and selectively modified. Physical testing has **not** demonstrated effective VDIS or 60 FPS capture, and the HD/QHD resolution regression remains under investigation. A successful AE request or VDIS flag is not proof of working stabilization or 60 unique frames per second.
-
-Use the separate signed PR artifact, scope it only to Snapchat, and avoid enabling the main module in Snapchat simultaneously during comparison. See [Snapchat investigation and test procedure](docs/snapchat-vdis-60.md).
+The physical R3 run showed effective 30 FPS, a FHD primary encoder and no perceptible stabilization gain. See the [Snapchat investigation](docs/snapchat-vdis-60.md) for the distinction between the HD setting, reader size, encoder and Gallery file.
 
 ## Troubleshooting and diagnostics
 
@@ -94,15 +92,13 @@ JDK 21, Gradle 8.13, Android SDK/build-tools 36; Java source level 17, minSdk 30
 
 ```sh
 gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
-gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease -PSNAP_EXPERIMENT=true
 ```
 
-The PR workflow builds both APK variants when a PR targeting main opens, receives commits or reopens, runs unit tests and lint, then signs and verifies owner PR artifacts with 24-hour retention. New runs for the same PR cancel superseded runs. The release workflow runs its publishing job only when a PR is merged into main, checks out the exact merged commit from main, and cancels superseded release jobs. Direct pushes, draft status changes and PR description edits do not start new builds. Releases publish the primary SamsungCameraEnhancer APK, checksum and build provenance. Signing uses repository Actions secrets; no debug-signing fallback is used.
+The PR workflow builds the unified APK when a PR targeting main opens, receives commits or reopens, runs unit tests and lint, then signs and verifies the owner PR artifact with 24-hour retention. New runs for the same PR cancel superseded runs. The release workflow runs its publishing job only when a PR is merged into main, checks out the exact merged commit from main, and cancels superseded release jobs. Direct pushes, draft status changes and PR description edits do not start new builds. Releases publish the primary SamsungCameraEnhancer APK, checksum and build provenance. Signing uses repository Actions secrets; no debug-signing fallback is used.
 
 ## Repository layout
 
 - `app/`: LSPosed hooks, settings, diagnostics and adaptive/monochrome launcher resources.
-- `app/src/snapExperiment/`: independent Snapchat experiment manifest and entry point.
 - `docs/`: physical testing and investigation notes.
 - `scripts/`: diagnostic collection tools.
 - `.github/assets/`: original vector project identity and banner.

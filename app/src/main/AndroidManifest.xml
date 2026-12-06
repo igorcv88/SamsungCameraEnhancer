@@ -1,13 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <queries>
         <package android:name="com.sec.android.app.camera" />
+        <package android:name="com.snapchat.android" />
     </queries>
-    <application android:label="SamsungCameraEnhancer" android:allowBackup="false"
+    <application android:label="@string/camera_enhancer_name" android:allowBackup="false"
         android:icon="@mipmap/ic_sce_launcher" android:roundIcon="@mipmap/ic_sce_launcher"
         android:supportsRtl="true" android:theme="@android:style/Theme.Material.NoActionBar">
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposedminversion" android:value="82" />
-        <meta-data android:name="xposeddescription" android:value="Native front-camera photo and UHD60 SDR video processing" />
+        <meta-data android:name="xposeddescription" android:value="Front-camera profiles for Samsung Camera and Snapchat" />
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
         <provider android:name=".ProfileProvider"
             android:authorities="${applicationId}.profile"

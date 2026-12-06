@@ -11,39 +11,44 @@ import android.os.Bundle;
 import android.os.Process;
 import android.util.Log;
 
-/** Exposes exactly one read-only setting, never the preference file or arbitrary keys. */
+/** Exposes a read-only profile to each verified target. */
 public final class ProfileProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
         Context context = getContext();
-        if (context == null || !ProfileStore.READ.equals(method) || arg != null || extras != null) return null;
+        if (context == null || arg != null || extras != null) return null;
+        boolean samsung = ProfileStore.READ.equals(method);
+        if (!samsung && !SnapProfile.READ.equals(method)) return null;
+        String target = samsung ? FrontVideoPolicy.PACKAGE : SnapProfile.PACKAGE;
 
         // ContentProvider verifies getCallingPackage against Binder identity.
-        // Resolve the installed camera UID before clearing calling identity.
+        // Resolve the installed target UID before clearing calling identity.
         int caller = Binder.getCallingUid();
         String pkg;
-        int cameraUid = -1;
+        int targetUid = -1;
         try {
             pkg = getCallingPackage();
-            cameraUid = context.getPackageManager().getPackageUid(FrontVideoPolicy.PACKAGE, 0);
+            targetUid = context.getPackageManager().getPackageUid(target, 0);
         } catch (PackageManager.NameNotFoundException | RuntimeException e) {
             Log.w("SCEAudit", "profile_bridge_identity_unavailable error=" + e.getClass().getSimpleName());
             return null;
         }
-        if (!ProfileBridgePolicy.allowed(caller, Process.myUid(), cameraUid, pkg)) {
+        if (!ProfileBridgePolicy.allowed(caller, Process.myUid(), targetUid, pkg, FrontVideoPolicy.MODULE, target)) {
             Log.w("SCEAudit", "profile_bridge_caller_rejected");
             return null;
         }
 
         long identity = Binder.clearCallingIdentity();
         try {
-            var profile = FrontVideoPolicy.Profile.fromSetting(
-                    ProfileStore.local(context).getString(FrontVideoPolicy.PROFILE, null));
+            String profile = samsung
+                    ? FrontVideoPolicy.Profile.fromSetting(ProfileStore.local(context)
+                            .getString(FrontVideoPolicy.PROFILE, null)).setting
+                    : SnapProfile.local(context).name();
             Bundle result = new Bundle();
             result.putInt(ProfileStore.SCHEMA, 1);
-            result.putString(ProfileStore.VALUE, profile.setting);
-            Log.i("SCEAudit", "profile_bridge_served profile=" + profile.setting);
+            result.putString(ProfileStore.VALUE, profile);
+            Log.i("SCEAudit", "profile_bridge_served profile=" + profile + " target=" + target);
             return result;
         } catch (RuntimeException e) {
             Log.w("SCEAudit", "profile_bridge_read_failed error=" + e.getClass().getSimpleName());
