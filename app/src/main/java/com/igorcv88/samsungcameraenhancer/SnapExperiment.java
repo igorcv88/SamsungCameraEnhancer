@@ -618,9 +618,10 @@ public final class SnapExperiment implements IXposedHookLoadPackage {
             Class<?> factory = Class.forName("com.snapchat.client.mediaengine.IMediaProcessorFactory$CppProxy",
                     false, loader);
             hook(factory, "createMediaMuxer", after("native_muxer", p -> {
-                Object muxer = p.getResult();
-                if (muxer != null && FRONT.equals(selectedCamera))
-                    log("native_muxer_created muxer=" + id(muxer) + " class=" + muxer.getClass().getSimpleName());
+                Object result = p.getResult();
+                if (result != null && FRONT.equals(selectedCamera))
+                    log("native_muxer_factory_return result=" + id(result)
+                            + " class=" + result.getClass().getSimpleName());
             }));
         } catch (ClassNotFoundException unavailable) {
             log("native_muxer_observer_unavailable");
