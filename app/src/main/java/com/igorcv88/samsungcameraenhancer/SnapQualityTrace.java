@@ -7,8 +7,10 @@ import android.os.Handler;
 import android.os.SystemClock;
 import android.util.Log;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -117,12 +119,23 @@ final class SnapQualityTrace {
         }
         Class<?> recorder = Class.forName("lvo0", false, loader);
         Class<?> options = Class.forName("dga", false, loader);
-        Class<?> provider = Class.forName("nli0", false, loader);
-        Class<?> camera = Class.forName("ito0", false, loader);
+        Class<?> selector = Class.forName("ew0", false, loader);
+        Class<?> camera = Class.forName("l3a", false, loader);
+        Class<?> pair = Class.forName("lbg0", false, loader);
+        Class<?> config = Class.forName("jlf", false, loader);
         Method choose = recorder.getDeclaredMethod("z", size, options, boolean.class, boolean.class);
-        Method select = provider.getDeclaredMethod("c", camera, size);
-        if (choose.getReturnType() != void.class || select.getReturnType() != size)
+        Method select = selector.getDeclaredMethod("e", size, camera, List.class);
+        Method override = config.getDeclaredMethod("b", boolean.class);
+        Constructor<?> result = pair.getConstructor(Object.class, Object.class);
+        Field selectedSize = pair.getField("a");
+        Field provider = pair.getField("b");
+        if (choose.getReturnType() != void.class || select.getReturnType() != pair || override.getReturnType() != size
+                || selectedSize.getType() != Object.class || provider.getType() != Object.class)
             throw new NoSuchMethodException("QHD selector");
+        result.setAccessible(true);
+        selectedSize.setAccessible(true);
+        provider.setAccessible(true);
+        ThreadLocal<OverrideCheck> currentCheck = new ThreadLocal<>();
         ThreadLocal<Boolean> recordingSelection = new ThreadLocal<>();
         XposedBridge.hookMethod(choose, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
@@ -142,21 +155,50 @@ final class SnapQualityTrace {
                 else recordingSelection.remove();
             }
         });
-        XposedBridge.hookMethod(select, new XC_MethodHook() {
+        XposedBridge.hookMethod(override, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
-                if (p.hasThrowable() || !Boolean.TRUE.equals(recordingSelection.get())
-                        || !nativeQhd.getAsBoolean()) return;
+                OverrideCheck check = currentCheck.get();
+                if (check == null) return;
+                check.seen = true;
+                check.explicit |= p.hasThrowable() || p.getResult() != null;
+            }
+        });
+        XposedBridge.hookMethod(select, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                p.setObjectExtra("qhd_override_parent", currentCheck.get());
+                if (Boolean.TRUE.equals(recordingSelection.get())) currentCheck.set(new OverrideCheck());
+                else currentCheck.remove();
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                OverrideCheck check = currentCheck.get();
+                if (p.getObjectExtra("qhd_override_parent") instanceof OverrideCheck parent) currentCheck.set(parent);
+                else currentCheck.remove();
+                if (check == null || p.hasThrowable() || !nativeQhd.getAsBoolean()) return;
                 try {
-                    if (!qhd(p.args[1]) || !size.isInstance(p.getResult())
-                            || !SnapCadencePolicy.sourceSize((int) width.invoke(p.getResult()),
-                                    (int) height.invoke(p.getResult()))) return;
-                    p.setResult(p.args[1]);
-                    log("quality_qhd_selected provider=Prefer1080pVideoResolutionProvider size=2560x1440");
+                    Object original = p.getResult();
+                    if (!qhd(p.args[0]) || !pair.isInstance(original)) return;
+                    Object chosen = selectedSize.get(original);
+                    Object name = provider.get(original);
+                    if (!"Prefer1080pVideoResolutionProvider".equals(name)
+                            && !"MediaCodecInfoResolutionProvider".equals(name)) return;
+                    log("quality_qhd_candidate provider=" + name + " selected=" + dimensions(chosen)
+                            + " override_seen=" + check.seen + " override_present=" + check.explicit);
+                    if (!check.seen || check.explicit || !size.isInstance(chosen)
+                            || !SnapCadencePolicy.sourceSize((int) width.invoke(chosen), (int) height.invoke(chosen))) return;
+                    p.setResult(result.newInstance(p.args[0], name));
+                    log("quality_qhd_selected provider=" + name + " size=2560x1440");
                 } catch (ReflectiveOperationException unavailable) {
-                    log("quality_qhd_skipped reason=selector_dimensions");
+                    log("quality_qhd_skipped reason=selector_result");
                 }
             }
         });
+        log("quality_qhd_ready selector=ew0.e");
+    }
+
+    private static final class OverrideCheck {
+        private boolean seen;
+        private boolean explicit;
     }
 
     private boolean qhd(Object value) throws ReflectiveOperationException {
